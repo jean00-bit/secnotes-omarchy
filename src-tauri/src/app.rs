@@ -1277,6 +1277,17 @@ mod tests {
     }
 
     #[test]
+    fn beside_list_negative_monitor_origin() {
+        let mon = (-1920, 0, 1920, 1080);
+        // Right: -1800 + 380 + 12 = -1408, end -1108 fits on the left monitor.
+        assert_eq!(beside_list((-1800, 50, 380, 560), (300, 300), mon), (-1408, 50));
+        // Left of the list at -400 is -712 (fits). Narrow monitor: neither side fits, offset.
+        assert_eq!(beside_list((-400, 50, 380, 560), (300, 300), mon), (-712, 50));
+        let narrow = (-1920, 0, 500, 400);
+        assert_eq!(beside_list((-1800, 50, 380, 560), (300, 300), narrow), (-1760, 50));
+    }
+
+    #[test]
     fn beside_list_uses_monitor_origin() {
         let mon = (1920, 0, 1920, 1080);
         assert_eq!(beside_list((1920, 10, 380, 560), (300, 300), mon), (2312, 10));

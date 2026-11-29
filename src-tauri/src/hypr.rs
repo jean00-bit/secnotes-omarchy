@@ -34,6 +34,9 @@ pub fn parse_monitor_rects(monitors_json: &str) -> HashMap<String, (i32, i32, i3
             let scale = m["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0);
             let w = (pw as f64 / scale).round() as i32;
             let h = (ph as f64 / scale).round() as i32;
+            // Odd transforms (90/270 degrees, flipped variants) rotate the panel: swap.
+            let rotated = m["transform"].as_i64().is_some_and(|t| t % 2 != 0);
+            let (w, h) = if rotated { (h, w) } else { (w, h) };
             out.insert(name.to_string(), (x, y, w, h));
         }
     }
@@ -225,12 +228,14 @@ mod tests {
         let j = r#"[
           {"id":0,"name":"eDP-1","x":0,"y":0,"width":2560,"height":1600,"scale":1.6},
           {"id":1,"name":"HDMI-A-1","x":2560,"y":-120,"width":1920,"height":1080,"scale":1.0},
-          {"id":2,"name":"bad","x":0,"y":0,"width":10,"height":10}
+          {"id":2,"name":"bad","x":0,"y":0,"width":10,"height":10},
+          {"id":3,"name":"rot","x":0,"y":0,"width":1920,"height":1080,"scale":1.0,"transform":1}
         ]"#;
         let r = parse_monitor_rects(j);
         assert_eq!(r.get("eDP-1"), Some(&(0, 0, 1600, 1000)));
         assert_eq!(r.get("HDMI-A-1"), Some(&(2560, -120, 1920, 1080)));
         assert_eq!(r.get("bad"), Some(&(0, 0, 10, 10)), "missing scale counts as 1");
+        assert_eq!(r.get("rot"), Some(&(0, 0, 1080, 1920)), "odd transform swaps w and h");
         assert!(parse_monitor_rects("nope").is_empty());
     }
 

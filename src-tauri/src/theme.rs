@@ -6,7 +6,8 @@
 //! a watch on `~/.local/state/omarchy` would fire on unrelated churn (clipboard, logs). Reading
 //! one small file every 2 s is cheap and always sees the new theme.
 use serde::Serialize;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -45,9 +46,18 @@ impl Default for Tema {
 
 /// `$XDG_STATE_HOME/omarchy/current/theme/colors.toml`, or `~/.local/state/...`.
 pub fn theme_path() -> PathBuf {
-    let base = match std::env::var_os("XDG_STATE_HOME") {
+    theme_path_from(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+}
+
+/// Empty path (which never reads) when neither XDG_STATE_HOME nor HOME is set: a relative
+/// path would read whatever file the working directory happens to hold.
+fn theme_path_from(xdg_state: Option<OsString>, home: Option<OsString>) -> PathBuf {
+    let base = match xdg_state {
         Some(v) if !v.is_empty() => PathBuf::from(v),
-        _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"),
+        _ => match home {
+            Some(h) if !h.is_empty() => PathBuf::from(h).join(".local/state"),
+            _ => return PathBuf::new(),
+        },
     };
     base.join("omarchy/current/theme/colors.toml")
 }
@@ -84,8 +94,20 @@ pub fn parse_tema(toml_text: &str) -> Tema {
     }
 }
 
+/// The theme in `path`, or None if it cannot be read (missing, permission, mid-switch gap).
+/// An unreadable file is not "the default theme": callers must keep what they had.
+pub(crate) fn read_tema_from(path: &Path) -> Option<Tema> {
+    std::fs::read_to_string(path).ok().map(|t| parse_tema(&t))
+}
+
 pub fn load_tema() -> Tema {
-    std::fs::read_to_string(theme_path()).map(|t| parse_tema(&t)).unwrap_or_default()
+    read_tema_from(&theme_path()).unwrap_or_default()
+}
+
+/// One poll tick: the theme to emit, if any. An unreadable file (None) emits nothing and
+/// keeps `last`; a readable file emits only when it differs from `last`.
+pub(crate) fn next_emit(last: &Tema, read: Option<Tema>) -> Option<Tema> {
+    read.filter(|now| now != last)
 }
 
 #[tauri::command]
@@ -97,11 +119,11 @@ pub fn tema() -> Tema {
 /// the whole app lifetime, not tied to unlock.
 pub fn spawn_watch(app: AppHandle) {
     thread::spawn(move || {
+        let path = theme_path();
         let mut last = load_tema();
         loop {
             thread::sleep(POLL);
-            let now = load_tema();
-            if now != last {
+            if let Some(now) = next_emit(&last, read_tema_from(&path)) {
                 let _ = app.emit(EV_TEMA_MUDOU, &now);
                 last = now;
             }
@@ -158,7 +180,46 @@ accent = 5
         assert_eq!(t.foreground, "#ABCDEF", "valid uppercase hex is kept");
         assert_eq!(t.accent, "#e68e0d", "non-string falls back");
         assert_eq!(t.muted, "#333333", "missing key falls back");
-        assert_eq!(parse_tema("isto não é toml ][") , Tema::default());
+        assert_eq!(parse_tema("isto não é toml ]["), Tema::default());
+    }
+
+    #[test]
+    fn missing_file_keeps_last_theme() {
+        let last = parse_tema(OMARCHY);
+        let missing = std::env::temp_dir().join("notas-seguras-no-such-colors.toml");
+        let _ = std::fs::remove_file(&missing);
+        assert_eq!(read_tema_from(&missing), None);
+        assert_eq!(
+            next_emit(&last, read_tema_from(&missing)),
+            None,
+            "gap must not emit the default"
+        );
+    }
+
+    #[test]
+    fn next_emit_only_on_real_change() {
+        let last = parse_tema(OMARCHY);
+        let same = parse_tema(OMARCHY);
+        let other = parse_tema(&OMARCHY.replace("#e68e0d", "#00ff00"));
+        assert_eq!(next_emit(&last, Some(same)), None);
+        assert_eq!(next_emit(&last, Some(other.clone())), Some(other));
+    }
+
+    #[test]
+    fn theme_path_without_home_is_empty() {
+        assert_eq!(theme_path_from(None, None), PathBuf::new());
+        assert_eq!(
+            theme_path_from(Some("".into()), Some("".into())),
+            PathBuf::new()
+        );
+        assert_eq!(
+            theme_path_from(None, Some("/h".into())),
+            PathBuf::from("/h/.local/state/omarchy/current/theme/colors.toml")
+        );
+        assert_eq!(
+            theme_path_from(Some("/s".into()), Some("/h".into())),
+            PathBuf::from("/s/omarchy/current/theme/colors.toml")
+        );
     }
 
     #[test]
