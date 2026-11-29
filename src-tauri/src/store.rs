@@ -26,6 +26,8 @@ pub struct Entry {
 pub struct ScanResult {
     pub entries: Vec<Entry>,
     pub unreadable: usize,
+    /// True when the folder itself could not be listed (e.g. Drive not mounted).
+    pub pasta_indisponivel: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,9 +50,16 @@ pub fn scan(dir: &Path, key: &SecretKey) -> ScanResult {
     let mut unreadable = 0;
     let rd = match fs::read_dir(dir) {
         Ok(rd) => rd,
-        Err(_) => return ScanResult { entries, unreadable },
+        Err(_) => return ScanResult { entries, unreadable, pasta_indisponivel: true },
     };
-    for de in rd.flatten() {
+    for de in rd {
+        let de = match de {
+            Ok(d) => d,
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
+        };
         let name = match de.file_name().into_string() {
             Ok(n) => n,
             Err(os) => {
@@ -104,7 +113,7 @@ pub fn scan(dir: &Path, key: &SecretKey) -> ScanResult {
     entries.sort_by(|a, b| {
         b.note.editada_em.cmp(&a.note.editada_em).then_with(|| a.file.cmp(&b.file))
     });
-    ScanResult { entries, unreadable }
+    ScanResult { entries, unreadable, pasta_indisponivel: false }
 }
 
 fn write_conflict_copy(dir: &Path, bytes: &[u8]) -> io::Result<SaveOutcome> {
@@ -138,6 +147,7 @@ pub fn save(
         }
         Some(f) => {
             check_name(f)?;
+            check_not_vault(f)?;
             f
         }
     };
@@ -176,12 +186,26 @@ fn check_name(file: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub fn delete(dir: &Path, file: &str) -> io::Result<()> {
+fn check_not_vault(file: &str) -> io::Result<()> {
+    if is_vault_name(file) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "arquivo do cofre"));
+    }
+    Ok(())
+}
+
+/// Deletes only a version the caller has read: `expected_hash` is required (not an Option)
+/// and must match the file's current sha256, otherwise nothing is removed. Vault files are
+/// refused. (Same TOCTOU window as `save`.)
+pub fn delete(dir: &Path, file: &str, expected_hash: Hash) -> io::Result<()> {
     check_name(file)?;
+    check_not_vault(file)?;
     let path = dir.join(file);
     let md = fs::symlink_metadata(&path)?;
     if !md.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "não é um arquivo regular"));
+    }
+    if sha(&fs::read(&path)?) != expected_hash {
+        return Err(io::Error::other("nota alterada por fora"));
     }
     fs::remove_file(path)
 }
@@ -208,7 +232,7 @@ pub fn watch(
             // Missed events: anything may have changed.
             Ok(DebouncedEventBatch::Rescan) => on_change(),
             Ok(_) => {}
-            Err(_) => {}
+            Err(_) => on_change(),
         }
     })?;
     deb.watcher().watch(dir, RecursiveMode::NonRecursive)?;
@@ -365,15 +389,41 @@ mod tests {
         fs::write(sub.join("dentro.note"), b"x").unwrap();
         fs::write(sub.join(".oculto"), b"x").unwrap();
         for bad in ["../fora.note", "a/b", "a\\b", "..", "", ".oculto", "x..y"] {
-            let e = delete(&sub, bad).unwrap_err();
+            let e = delete(&sub, bad, [0; 32]).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad}");
         }
         assert!(d.path().join("fora.note").exists() && sub.join(".oculto").exists());
         // directories are refused
         fs::create_dir(sub.join("d.note")).unwrap();
-        assert!(delete(&sub, "d.note").is_err());
-        delete(&sub, "dentro.note").unwrap();
-        assert!(!sub.join("dentro.note").exists());
+        assert!(delete(&sub, "d.note", [0; 32]).is_err());
+    }
+
+    #[test]
+    fn delete_requires_matching_hash_and_refuses_vault() {
+        let d = TempDir::new().unwrap();
+        let k = random_key();
+        fs::write(d.path().join("cofre.json"), b"{}").unwrap();
+        let e = delete(d.path(), "cofre.json", sha(b"{}")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(d.path().join("cofre.json").exists());
+        let n = mk(&new_note_id(), "x", 1);
+        let (file, hash) = saved(save(d.path(), &k, &n, None, None).unwrap());
+        assert!(delete(d.path(), &file, [9; 32]).is_err());
+        assert!(d.path().join(&file).exists());
+        delete(d.path(), &file, hash).unwrap();
+        assert!(!d.path().join(&file).exists());
+        // save to a vault name is refused
+        let e = save(d.path(), &k, &n, Some("cofre.json"), Some(sha(b"{}"))).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read(d.path().join("cofre.json")).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn scan_missing_dir_is_unavailable() {
+        let d = TempDir::new().unwrap();
+        let r = scan(&d.path().join("nao-existe"), &random_key());
+        assert!(r.pasta_indisponivel && r.entries.is_empty());
+        assert!(!scan(d.path(), &random_key()).pasta_indisponivel);
     }
 
     #[test]
