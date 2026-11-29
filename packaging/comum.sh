@@ -135,11 +135,11 @@ refresh_caches() {
   fi
 }
 
-# remove_files NAME: removes the binary, .desktop and hicolor icons installed as NAME.
+# remove_files NAME: removes the binary, .desktop and hicolor icons (PNG and SVG) installed as NAME.
 # Prints how many files went away.
 remove_files() {
   local n=0 f
-  for f in "$BIN_DIR/$1" "$APP_DIR/$1.desktop" "$ICON_DIR"/*/apps/"$1".png; do
+  for f in "$BIN_DIR/$1" "$APP_DIR/$1.desktop" "$ICON_DIR"/*/apps/"$1".png "$ICON_DIR"/*/apps/"$1".svg; do
     if [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$f"; n=$((n + 1)); fi
   done
   printf '%s' "$n"

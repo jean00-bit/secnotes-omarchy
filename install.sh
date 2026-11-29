@@ -17,11 +17,12 @@ cd "$(dirname "$0")"
 # The Wayland class is the binary name (GTK prgname from argv[0]), not the bundle id.
 # float = true (not the floating-window tag): Omarchy's tag also forces 875x600,
 # which would override the 300x300 notes and the 380x560 list.
+# border_size = 1: a hairline contour instead of Omarchy's 2 px window border.
 # The GTK folder picker opens at about 1230x950, taller than a 768 px screen, which hides
 # its "Abrir" button; give it a size that fits and centre it.
 BLOCK="$(cat <<'LUA'
 -- sec-notes: begin
-o.window("^(sec-notes)$", { float = true })
+o.window("^(sec-notes)$", { float = true, border_size = 1 })
 o.window({ class = "^(sec-notes)$", title = "^(Escolha a pasta das notas)$" }, { center = true, size = { 800, 560 } })
 o.bind("SUPER + N", "Sec Notes", { launch = "sec-notes" })
 -- sec-notes: end
@@ -71,6 +72,20 @@ install_icons() {
     chmod 0644 "$tmp"
     mv -f -- "$tmp" "$dir/$NAME.png"
   done
+  # A scalable copy (the 512 px PNG wrapped in SVG): the omarchy-shell icon index, which the
+  # dock uses, keeps the first file it finds per name and lists SVGs first, so without it the
+  # dock may get a small PNG that looks blurry when scaled up.
+  dir="$ICON_DIR/scalable/apps"
+  mkdir -p "$dir"
+  tmp_near tmp "$dir/.$NAME"
+  {
+    printf '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">'
+    printf '<image width="512" height="512" xlink:href="data:image/png;base64,'
+    magick packaging/icon.png -resize 512x512 -strip png:- | base64 -w0
+    printf '"/></svg>\n'
+  } > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f -- "$tmp" "$dir/$NAME.svg"
 }
 
 mode="${1:-}"

@@ -387,7 +387,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 // Windows
 // ---------------------------------------------------------------------------------------
 
-fn builder<'a>(app: &'a AppHandle, label: &str, url: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+fn builder<'a>(app: &'a AppHandle, label: &str, url: &str) -> tauri::Result<WebviewWindowBuilder<'a, tauri::Wry, AppHandle>> {
     // One data directory per window. Tauri keys its WebKit context store by data directory
     // and registers the `tauri://` scheme only on the first webview of each key, but
     // `incognito` makes wry give every webview a fresh ephemeral context. With a shared key
@@ -395,11 +395,17 @@ fn builder<'a>(app: &'a AppHandle, label: &str, url: &str) -> WebviewWindowBuild
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let data_dir = data_dir(app).join(format!("w{n}"));
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+    let b = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         // Ephemeral WebKit context: no cookies, cache, localStorage or IndexedDB on disk.
         .incognito(true)
         // Anything WebKit still writes goes to the per-run tmpfs directory.
-        .data_directory(data_dir)
+        .data_directory(data_dir);
+    // Every window carries the app icon (icons/icon.png, embedded at build time). The dock
+    // and the launcher find the app by the window class `sec-notes` (sec-notes.desktop).
+    match app.default_window_icon() {
+        Some(icon) => b.icon(icon.clone()),
+        None => Ok(b),
+    }
 }
 
 fn hypr_address(title: &str) -> Option<String> {
@@ -425,10 +431,12 @@ pub fn open_unlock(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     builder(app, UNLOCK_LABEL, "unlock.html")
-        .title(UNLOCK_TITLE)
-        .inner_size(420.0, 400.0)
-        .center()
-        .build()
+        .and_then(|b| {
+            b.title(UNLOCK_TITLE)
+                .inner_size(420.0, 400.0)
+                .center()
+                .build()
+        })
         .map(|_| ())
         .map_err(|_| "Não foi possível abrir a janela".to_string())
 }
@@ -439,10 +447,12 @@ fn open_list(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     builder(app, LIST_LABEL, "list.html")
-        .title(LIST_TITLE)
-        .inner_size(380.0, 560.0)
-        .decorations(false)
-        .build()
+        .and_then(|b| {
+            b.title(LIST_TITLE)
+                .inner_size(380.0, 560.0)
+                .decorations(false)
+                .build()
+        })
         .map(|_| ())
         .map_err(|_| "Não foi possível abrir a lista".to_string())
 }
@@ -466,10 +476,12 @@ fn open_note_window(app: &AppHandle, file: &str, id: &str) -> Result<(), String>
         n += 1;
     }
     builder(app, &label, &note_url(file, id))
-        .title(note_title(file))
-        .inner_size(300.0, 300.0)
-        .decorations(false)
-        .build()
+        .and_then(|b| {
+            b.title(note_title(file))
+                .inner_size(300.0, 300.0)
+                .decorations(false)
+                .build()
+        })
         .map_err(|_| "Não foi possível abrir a nota".to_string())?;
     st(app).janelas.insert(label, file.to_string());
     let _ = app.emit(EV_JANELAS_MUDARAM, ());
