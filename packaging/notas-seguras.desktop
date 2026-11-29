@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Notas Seguras
+Comment=Notas adesivas criptografadas
+Exec=notas-seguras
+Terminal=false
+Categories=Utility;
+StartupWMClass=notas-seguras

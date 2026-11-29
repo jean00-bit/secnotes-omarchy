@@ -24,7 +24,10 @@ pub fn preview_text(html: &str, max_chars: usize) -> String {
         let tag = &rest[lt + 1..lt + gt];
         let is_close = tag.starts_with('/');
         let name = tag.trim_start_matches('/');
-        if name == "br" || (is_close && matches!(name, "div" | "p" | "li")) {
+        if name == "br" {
+            out.push('\n');
+        } else if matches!(name, "div" | "p" | "li" | "ul") && !out.is_empty() && !out.ends_with('\n') {
+            // A block starts or ends a line, but never adds an empty one by itself.
             out.push('\n');
         }
         rest = &rest[lt + gt + 1..];
@@ -63,5 +66,12 @@ mod tests {
             preview_text("<div>Comprar café</div><div>leite</div>", 100),
             "Comprar café\nleite"
         );
+    }
+
+    #[test]
+    fn preview_text_breaks_before_a_block_after_bare_text() {
+        // WebKit keeps the first line as bare text and wraps the next ones in <div>.
+        assert_eq!(preview_text("um <i>dois</i><div>três</div><div><br></div><div>x</div>", 100), "um dois\ntrês\n\nx");
+        assert_eq!(preview_text("a<ul><li>b</li><li>c</li></ul>", 100), "a\nb\nc");
     }
 }

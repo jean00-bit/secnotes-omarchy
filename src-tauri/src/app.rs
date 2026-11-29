@@ -325,7 +325,13 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 // ---------------------------------------------------------------------------------------
 
 fn builder<'a>(app: &'a AppHandle, label: &str, url: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    let data_dir = data_dir(app);
+    // One data directory per window. Tauri keys its WebKit context store by data directory
+    // and registers the `tauri://` scheme only on the first webview of each key, but
+    // `incognito` makes wry give every webview a fresh ephemeral context. With a shared key
+    // the second window has no `tauri://` handler and shows "The URL can't be shown".
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let data_dir = data_dir(app).join(format!("w{n}"));
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         // Ephemeral WebKit context: no cookies, cache, localStorage or IndexedDB on disk.
         .incognito(true)

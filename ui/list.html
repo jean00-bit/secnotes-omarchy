@@ -1,3 +1,34 @@
 <!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><title>notas-seguras-lista</title></head>
-<body><p>Lista (provisória: substituída na Task 7)</p></body></html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Notas Seguras</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="page-list">
+  <header>
+    <button id="b-nova" class="btn" type="button">+ Nova nota</button>
+    <span class="espaco"></span>
+    <button id="b-bloquear" class="btn-claro" type="button">Bloquear</button>
+    <button id="b-pasta" class="btn-claro icone" type="button" title="Trocar a pasta das notas">⚙</button>
+  </header>
+
+  <section id="painel-pasta" class="painel" hidden>
+    <p>Pasta das notas: <span id="pasta-atual"></span></p>
+    <p class="aviso">Trocar a pasta bloqueia o programa e pede a senha do cofre da nova pasta.</p>
+    <div class="acoes">
+      <button id="b-trocar" class="btn" type="button">Escolher outra pasta</button>
+      <button id="b-fechar-painel" class="btn-claro" type="button">Cancelar</button>
+    </div>
+  </section>
+
+  <div class="avisos">
+    <p id="erro" class="erro" role="alert" hidden></p>
+    <p id="ilegiveis" class="aviso" hidden></p>
+    <p id="indisponivel" class="aviso" hidden>A pasta das notas não está acessível agora.</p>
+  </div>
+
+  <main id="notas"></main>
+  <script src="list.js"></script>
+</body>
+</html>

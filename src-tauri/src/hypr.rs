@@ -153,10 +153,12 @@ pub fn place_window(address: &str, g: &Geometry) -> bool {
             let _ = dispatch_ok(&classic_ws_to_monitor_cmd(&g.workspace, &g.monitor));
         }
     }
-    ok &= dispatch(&lua_move_cmd(address, g.x, g.y), &classic_move_cmd(address, g.x, g.y));
+    // Resize before moving: Hyprland resizes a floating window around its centre, so a
+    // resize after the move would shift it by half the size change.
     if g.w > 0 && g.h > 0 {
         ok &= dispatch(&lua_resize_cmd(address, g.w, g.h), &classic_resize_cmd(address, g.w, g.h));
     }
+    ok &= dispatch(&lua_move_cmd(address, g.x, g.y), &classic_move_cmd(address, g.x, g.y));
     ok
 }
 

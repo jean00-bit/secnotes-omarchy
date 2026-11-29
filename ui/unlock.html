@@ -1,3 +1,60 @@
 <!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><title>Notas Seguras</title></head>
-<body><p>Notas Seguras</p></body></html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Notas Seguras</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="page-unlock">
+  <main>
+    <h1>Notas Seguras</h1>
+    <p id="pasta" class="pasta" hidden></p>
+    <p id="erro" class="erro" role="alert" hidden></p>
+
+    <!-- No folder chosen yet / folder missing -->
+    <section id="v-escolher" hidden>
+      <p id="faltando" class="erro" hidden></p>
+      <div class="acoes">
+        <button id="b-escolher" class="btn" type="button">Escolher pasta das notas</button>
+      </div>
+    </section>
+
+    <!-- Folder has other files but no vault: confirm first -->
+    <section id="v-confirmar" hidden>
+      <p class="alerta">Esta pasta já tem outros arquivos. Criar o cofre aqui mesmo assim?</p>
+      <div class="acoes">
+        <button id="b-confirmar" class="btn" type="button">Criar aqui</button>
+        <button class="btn-claro b-outra" type="button">Escolher outra pasta</button>
+      </div>
+    </section>
+
+    <!-- New vault -->
+    <form id="f-criar" hidden>
+      <label>Crie uma senha
+        <input id="senha-nova" type="password" autocomplete="off" spellcheck="false">
+      </label>
+      <label>Repita a senha
+        <input id="senha-repete" type="password" autocomplete="off" spellcheck="false">
+      </label>
+      <p class="alerta">Se você esquecer esta senha, as notas não podem ser recuperadas.</p>
+      <div class="acoes">
+        <button id="b-criar" class="btn" type="submit">Criar</button>
+        <button class="btn-link b-outra" type="button">Escolher outra pasta</button>
+      </div>
+    </form>
+
+    <!-- Existing vault -->
+    <form id="f-abrir" hidden>
+      <label>Senha
+        <input id="senha" type="password" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="acoes">
+        <button id="b-abrir" class="btn" type="submit">Abrir</button>
+        <button class="btn-link b-outra" type="button">Escolher outra pasta</button>
+      </div>
+    </form>
+
+  </main>
+  <script src="unlock.js"></script>
+</body>
+</html>
