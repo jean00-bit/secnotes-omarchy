@@ -121,6 +121,33 @@ mod tests {
     }
 
     #[test]
+    fn decode_rejects_bad_ids() {
+        let k = random_key();
+        let good = new_note_id();
+        let bad = [
+            good.to_uppercase(),
+            good[..31].to_string(),
+            format!("{}g", &good[..31]),
+            format!("{good}0"),
+        ];
+        for id in bad {
+            let mut n = sample();
+            n.id = id;
+            let bytes = encode_note(&k, &n);
+            assert!(matches!(decode_note(&k, &bytes), Err(NoteError::BadId)));
+        }
+    }
+
+    #[test]
+    fn decode_rejects_header_not_matching_aad() {
+        let k = random_key();
+        let json = serde_json::to_vec(&sample()).unwrap();
+        let mut bytes = header().to_vec();
+        bytes.extend(seal(&k, b"NSN1\x02\x00", &json));
+        assert!(matches!(decode_note(&k, &bytes), Err(NoteError::Decrypt)));
+    }
+
+    #[test]
     fn color_serializes_lowercase() {
         assert_eq!(serde_json::to_string(&Color::Vermelho).unwrap(), "\"vermelho\"");
     }
