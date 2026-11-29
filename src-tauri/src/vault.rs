@@ -209,9 +209,15 @@ fn write_tmp(dir: &Path, tmp_name: &str, bytes: &[u8]) -> io::Result<std::path::
     Ok(tmp)
 }
 
-/// Writes `.<name>.tmp`, fsyncs it, renames over `name` (replacing it), then fsyncs the dir.
+/// Writes a unique `.<name>.<hex>.tmp`, fsyncs it, renames over `name` (replacing it), then
+/// fsyncs the dir. The unique tmp name keeps concurrent saves of the same file from colliding.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let tmp = write_tmp(dir, &format!(".{name}.tmp"), bytes)?;
+    let mut rnd = [0u8; 8];
+    {
+        use chacha20poly1305::aead::{rand_core::RngCore, OsRng};
+        OsRng.fill_bytes(&mut rnd);
+    }
+    let tmp = write_tmp(dir, &format!(".{name}.{}.tmp", hex::encode(rnd)), bytes)?;
     let res = fs::rename(&tmp, dir.join(name)).and_then(|_| File::open(dir)?.sync_all());
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
