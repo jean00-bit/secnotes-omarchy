@@ -19,3 +19,10 @@ Gerado a partir do registro de construção em 2026-11-29. Nenhum item bloqueia 
 - Task 7: minor (deferred): unlock.js error-string matching; install.sh rollback removes block on unrelated config errors + blank lines + sed -i symlink; w{n} data dirs not removed per window; remote change within 2s of own save ignored; paraFocar declaration order.
 - Task 7: complete (commits b6dcc46..d0cc6f3, review clean). minor (deferred): cat > not atomic; .bak never pruned; leading whitespace on markers.
 - Ruling: fix wave includes Important 1–2 and Minors 3,4,5,6,8,9; Minor 7 (cfg(unix)) deferred to Windows phase — not compiled for Windows now — cost: small port work later.
+
+## Ajustes v2 (2026-11-29)
+
+- Task 1: fix round 1/5 (all addressed); complete (6118fc2..e64e388). minor (deferred): truncated colors.toml mid-write parses to default (flash).
+- Task 2: review needs fixes — C1 marker invisible in note bar (CSS specificity); I1 serial IPC queue blocks lock flush/saves; I2 list not flushed on lock/close; I3 aberta stale → dual editors; I4 color change on aberta card w/ stale base. Bundled minors M1 palette clipped, M2 extra reload, M5 make `tema` async (likely root cause of hang). M6 (conflict copy gets own card) is intended per spec. M3/M4 deferred.
+- Task 2: fix round 3/5 all addressed; complete (e64e388..0f81762). minor (deferred): salvar-agora lock path unbounded in JS (backend caps 1s); stale placeholder after retried load; bare error replaces "feche de novo" hint; tema.js comment references transient report files.
+- Task 3: fix round 1 verified by controller (README/install order); complete (0f81762..b5b2d4b). Final whole-branch review deferred until user's test feedback (user asked for speed).
