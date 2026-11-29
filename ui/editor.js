@@ -56,6 +56,7 @@
     // Sent with every save as the expected version: a read that was not applied never counts.
     let base = null;
     let recarga = null;       // reload scheduled for after the 2 s own-save window
+    let carregando = null;    // first load in flight
 
     function aplicarCor(c) {
       cor = CORES.includes(c) ? c : 'amarelo';
@@ -144,8 +145,18 @@
 
     // Reload after another window or the list changed the note. Skipped while this editor
     // has edits of its own (its save then carries the old base, so the backend keeps both).
+    // First load, shared: a second caller waits for the load in flight instead of starting another.
+    function iniciar() {
+      if (carregada) return Promise.resolve(true);
+      if (!carregando) carregando = carregar(true).finally(() => { carregando = null; });
+      return carregando;
+    }
+
+    // Before the first load this (re)tries it, so a failed first load recovers on the next event.
     function recarregar() {
-      if (!carregada || dirty || emVoo || timer !== null || destruido) return Promise.resolve(false);
+      if (destruido) return Promise.resolve(false);
+      if (!carregada) return iniciar();
+      if (dirty || emVoo || timer !== null) return Promise.resolve(false);
       return carregar(false);
     }
 
@@ -180,7 +191,7 @@
     editor.addEventListener('drop', (ev) => ev.preventDefault());
 
     return {
-      iniciar: () => carregar(true),
+      iniciar,
       recarregar,
       salvar,
       marcar,
@@ -282,5 +293,10 @@
     };
   }
 
-  window.NotasEditor = { criarEditor, criarMarcador, MSG_CONFLITO, CORES, NOMES };
+  // Resolves with `msg` if the promise is not settled within `ms` (close flushes must not hang).
+  function comLimite(promessa, ms, msg) {
+    return Promise.race([promessa, new Promise((r) => setTimeout(() => r(msg), ms))]);
+  }
+
+  window.NotasEditor = { criarEditor, criarMarcador, comLimite, MSG_CONFLITO, CORES, NOMES };
 })();

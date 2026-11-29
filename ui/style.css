@@ -90,7 +90,7 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   border-radius: 50%;
 }
 .marcador-wrap > .marcador:hover { transform: scale(1.15); }
-.marcador:disabled { cursor: default; transform: none; }
+.marcador-wrap > .marcador:disabled { cursor: default; transform: none; }
 .paleta {
   position: fixed;
   z-index: 10;

@@ -6,7 +6,8 @@
   const { listen, emit } = window.__TAURI__.event;
   const janela = window.__TAURI__.window.getCurrentWindow();
   const $ = (id) => document.getElementById(id);
-  const { criarEditor, criarMarcador, MSG_CONFLITO } = window.NotasEditor;
+  const { criarEditor, criarMarcador, comLimite, MSG_CONFLITO } = window.NotasEditor;
+  const LIMITE_FECHAR_MS = 3000;
 
   const params = new URLSearchParams(location.search);
   const file = params.get('file');
@@ -80,8 +81,12 @@
   // Close (× or the compositor): save first. If the save fails, keep the window open once
   // so the text is not lost silently; a second close discards.
   janela.onCloseRequested(async (ev) => {
-    const err = await ed.salvar();
-    if (err && err !== 'Bloqueado' && !falhouAoFechar) {
+    const err = await comLimite(ed.salvar(), LIMITE_FECHAR_MS, 'Tempo esgotado ao salvar.');
+    if (!err || err === 'Bloqueado') {
+      falhouAoFechar = false;
+      return;
+    }
+    if (!falhouAoFechar) {
       falhouAoFechar = true;
       ev.preventDefault();
       invoke('fechar_pelo_x', { sim: false }).catch(() => {});

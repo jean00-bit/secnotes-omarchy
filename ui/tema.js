@@ -44,8 +44,8 @@
   }
 
   aplicar(PADRAO);
-  // On load, not during parsing: an IPC call issued while the page parses stalled the
-  // unlock page's own first call (see the task 2 fix report).
+  // Read once the page has loaded. The unlock page's blank-window report is unresolved; see
+  // the task 2 fix reports for what was and was not tested.
   window.addEventListener('load', () => invoke('tema').then(aplicar, () => {}));
   listen('tema-mudou', (ev) => aplicar(ev.payload));
   janela.onFocusChanged(({ payload }) => marcarFoco(payload)).catch(() => {});

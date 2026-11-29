@@ -6,7 +6,8 @@
   const { listen, emit } = window.__TAURI__.event;
   const janela = window.__TAURI__.window.getCurrentWindow();
   const $ = (id) => document.getElementById(id);
-  const { criarEditor, criarMarcador, MSG_CONFLITO } = window.NotasEditor;
+  const { criarEditor, criarMarcador, comLimite, MSG_CONFLITO } = window.NotasEditor;
+  const LIMITE_FECHAR_MS = 3000;
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const cartoes = [];          // card objects, in DOM order
@@ -330,8 +331,13 @@
   // window stays open once, so the text is not lost silently; a second close discards.
   let falhouAoFechar = false;
   janela.onCloseRequested(async (ev) => {
-    const erros = (await Promise.all(cartoes.map((c) => c.ed.salvar()))).filter(Boolean);
-    if (erros.length && !falhouAoFechar) {
+    const salvos = Promise.all(cartoes.map((c) => c.ed.salvar())).then((rs) => rs.filter(Boolean));
+    const erros = await comLimite(salvos, LIMITE_FECHAR_MS, ['Tempo esgotado ao salvar.']);
+    if (!erros.length) {
+      falhouAoFechar = false;
+      return;
+    }
+    if (!falhouAoFechar) {
       falhouAoFechar = true;
       ev.preventDefault();
       erroGeral(erros[0] + ' Feche de novo para descartar.');
