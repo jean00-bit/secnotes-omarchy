@@ -5,21 +5,16 @@
   <title>Nota</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body class="page-note amarelo">
+<body class="page-note">
   <div class="barra-topo" data-tauri-drag-region>
+    <span id="barra-marcador" class="barra-marcador"></span>
     <button id="b-nova" type="button" title="Nova nota">+</button>
-    <div class="cores">
-      <button class="cor verde" type="button" data-cor="verde" title="Verde"></button>
-      <button class="cor amarelo" type="button" data-cor="amarelo" title="Amarelo"></button>
-      <button class="cor vermelho" type="button" data-cor="vermelho" title="Vermelho"></button>
-      <button class="cor azul" type="button" data-cor="azul" title="Azul"></button>
-    </div>
     <div class="meio" data-tauri-drag-region></div>
     <button id="b-lista" type="button" title="Lista de notas">☰</button>
     <button id="b-fechar" type="button" title="Fechar (não exclui)">×</button>
   </div>
   <div id="faixa" class="faixa" hidden></div>
-  <div id="editor" contenteditable="false" spellcheck="false"></div>
+  <div id="editor" class="editor" contenteditable="false" spellcheck="false"></div>
   <div class="barra-baixo">
     <button type="button" data-cmd="bold" title="Negrito"><b>B</b></button>
     <button type="button" data-cmd="italic" class="f-i" title="Itálico">I</button>
@@ -29,6 +24,8 @@
     <span class="espaco"></span>
     <button id="alca" type="button" class="alca" title="Redimensionar">◢</button>
   </div>
+  <script src="tema.js"></script>
+  <script src="editor.js"></script>
   <script src="note.js"></script>
 </body>
 </html>

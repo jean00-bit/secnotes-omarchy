@@ -6,11 +6,13 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="page-list">
-  <header>
-    <button id="b-nova" class="btn" type="button">+ Nova nota</button>
-    <span class="espaco"></span>
-    <button id="b-bloquear" class="btn-claro" type="button">Bloquear</button>
-    <button id="b-pasta" class="btn-claro icone" type="button" title="Trocar a pasta das notas">⚙</button>
+  <header data-tauri-drag-region>
+    <button id="b-nova" class="btn-icone" type="button" title="Nova nota">+</button>
+    <span class="espaco" data-tauri-drag-region></span>
+    <button id="b-bloquear" class="btn-icone" type="button" title="Bloquear">
+      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    </button>
+    <button id="b-pasta" class="btn-icone" type="button" title="Trocar a pasta das notas">⚙</button>
   </header>
 
   <section id="painel-pasta" class="painel" hidden>
@@ -28,7 +30,11 @@
     <p id="indisponivel" class="aviso" hidden>A pasta das notas não está acessível agora.</p>
   </div>
 
+  <p id="vazio" class="vazio" hidden>Nenhuma nota ainda.</p>
   <main id="notas"></main>
+  <button id="alca" class="alca" type="button" title="Redimensionar">◢</button>
+  <script src="tema.js"></script>
+  <script src="editor.js"></script>
   <script src="list.js"></script>
 </body>
 </html>

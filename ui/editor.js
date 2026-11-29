@@ -1,0 +1,270 @@
+// Shared note editor: the floating note and every list card use criarEditor(). It loads
+// the note, saves it with its base hash, and keeps the conflict-copy rules of note.js.
+// Also criarMarcador(): the colored dot with its inline color popover.
+(() => {
+  'use strict';
+  const invoke = window.NotasIpc.invoke;
+
+  const CORES = ['verde', 'amarelo', 'vermelho', 'azul'];
+  const NOMES = { verde: 'Verde', amarelo: 'Amarelo', vermelho: 'Vermelho', azul: 'Azul' };
+  const DEBOUNCE_MS = 1000;
+  const MSG_CONFLITO = 'Esta nota foi alterada em outro PC. As duas versões estão na lista.';
+
+  // WebKit writes <strike> for strikeThrough (and may write strong/em); the backend only
+  // keeps b, i, u, s, ul, li, br, div, p. Map them before saving so nothing is lost.
+  function htmlParaSalvar(editor) {
+    const copia = editor.cloneNode(true);
+    const troca = { STRIKE: 's', DEL: 's', STRONG: 'b', EM: 'i' };
+    for (const velho of copia.querySelectorAll('strike, del, strong, em')) {
+      const novo = document.createElement(troca[velho.tagName]);
+      while (velho.firstChild) novo.appendChild(velho.firstChild);
+      velho.replaceWith(novo);
+    }
+    return copia.innerHTML;
+  }
+
+  function cursorNoFim(editor) {
+    editor.focus();
+    const r = document.createRange();
+    r.selectNodeContents(editor);
+    r.collapse(false);
+    const s = window.getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+  }
+
+  /**
+   * opts: el (contenteditable element), file, id, cor, editavel (bool, default true),
+   * focarAoCarregar (bool), onCor(cor), onSalvo(conflito: bool), onErro(msg).
+   * Returns { iniciar, recarregar, salvar, marcar, definirCor, setEditavel, destruir,
+   * get file, get id, get cor, get dirty, get carregada }.
+   */
+  function criarEditor(opts) {
+    const editor = opts.el;
+    let file = opts.file;
+    const id = opts.id;
+    let cor = CORES.includes(opts.cor) ? opts.cor : 'amarelo';
+    let editavel = opts.editavel !== false;
+    let carregada = false;
+    let dirty = false;
+    let timer = null;
+    let salvando = Promise.resolve();
+    let ultimoSalvo = 0;      // time of our last save, to ignore our own folder events
+    let emVoo = false;        // a save is in flight
+    let destruido = false;
+    // Hash of the version the editor shows (from the last read it applied, or its last save).
+    // Sent with every save as the expected version: a read that was not applied never counts.
+    let base = null;
+    let recarga = null;       // reload scheduled for after the 2 s own-save window
+
+    function aplicarCor(c) {
+      cor = CORES.includes(c) ? c : 'amarelo';
+      if (opts.onCor) opts.onCor(cor);
+    }
+
+    function agendarRecarga(ms) {
+      clearTimeout(recarga);
+      recarga = setTimeout(() => {
+        recarga = null;
+        recarregar();
+      }, ms);
+    }
+
+    async function carregar(inicial) {
+      if (destruido) return false;
+      try {
+        const n = await invoke('ler_nota', { file });
+        if (destruido) return false;
+        if (!inicial) {
+          if (n.hash === base) return true; // nothing new (usually our own save)
+          // Unsaved edits: keep them. The next save still sends the old base, so the backend
+          // writes a conflict copy instead of overwriting the version we did not show.
+          if (dirty || emVoo || timer !== null) return true;
+          // Right after our own save: try again once the window is over.
+          const espera = 2000 - (Date.now() - ultimoSalvo);
+          if (espera > 0) {
+            agendarRecarga(espera + 50);
+            return true;
+          }
+        }
+        aplicarCor(n.cor);
+        // n.html comes from the backend, which sanitized it after decrypting.
+        if (editor.innerHTML !== n.html) {
+          const tinhaFoco = document.activeElement === editor;
+          editor.innerHTML = n.html;
+          if (tinhaFoco && !inicial) cursorNoFim(editor);
+        }
+        base = n.hash;
+        if (inicial) {
+          // Editable only now: typing before the first load would be dropped.
+          editor.contentEditable = editavel ? 'true' : 'false';
+          if (opts.focarAoCarregar) cursorNoFim(editor);
+        }
+        carregada = true;
+        return true;
+      } catch (e) {
+        if (inicial && opts.onErro) opts.onErro(String(e));
+        return false;
+      }
+    }
+
+    function marcar() {
+      if (!carregada || destruido) return;
+      dirty = true;
+      clearTimeout(timer);
+      timer = setTimeout(salvar, DEBOUNCE_MS);
+    }
+
+    // Saves are chained so two never run at once; resolves to an error string or null.
+    function salvar() {
+      clearTimeout(timer);
+      timer = null;
+      salvando = salvando.then(async () => {
+        if (!dirty || !carregada || destruido) return null;
+        const html = htmlParaSalvar(editor);
+        dirty = false; // typing during the save marks it dirty again
+        emVoo = true;
+        try {
+          const r = await invoke('salvar_nota', { file, id, cor, html, base });
+          ultimoSalvo = Date.now();
+          base = r.hash;
+          if (r.file !== file) file = r.file;
+          if (opts.onSalvo) opts.onSalvo(!!r.conflito);
+          return null;
+        } catch (e) {
+          dirty = true;
+          if (opts.onErro) opts.onErro(String(e));
+          return String(e);
+        } finally {
+          emVoo = false;
+        }
+      });
+      return salvando;
+    }
+
+    // Reload after another window or the list changed the note. Skipped while this editor
+    // has edits of its own (its save then carries the old base, so the backend keeps both).
+    function recarregar() {
+      if (dirty || emVoo || timer !== null || destruido) return Promise.resolve(false);
+      return carregar(false);
+    }
+
+    function definirCor(c) {
+      if (!carregada || destruido || c === cor || !CORES.includes(c)) return null;
+      aplicarCor(c);
+      dirty = true;
+      return salvar();
+    }
+
+    function setEditavel(b) {
+      editavel = !!b;
+      if (carregada) editor.contentEditable = editavel ? 'true' : 'false';
+      if (!editavel && document.activeElement === editor) editor.blur();
+    }
+
+    function destruir() {
+      destruido = true;
+      clearTimeout(timer);
+      clearTimeout(recarga);
+      timer = null;
+      recarga = null;
+    }
+
+    // Paste as plain text: rich HTML from other apps would carry styles the note cannot keep.
+    editor.addEventListener('input', marcar);
+    editor.addEventListener('paste', (ev) => {
+      ev.preventDefault();
+      const texto = (ev.clipboardData && ev.clipboardData.getData('text/plain')) || '';
+      document.execCommand('insertText', false, texto);
+    });
+    editor.addEventListener('drop', (ev) => ev.preventDefault());
+
+    return {
+      iniciar: () => carregar(true),
+      recarregar,
+      salvar,
+      marcar,
+      definirCor,
+      setEditavel,
+      destruir,
+      get file() { return file; },
+      get id() { return id; },
+      get cor() { return cor; },
+      get dirty() { return dirty || emVoo || timer !== null; },
+      get carregada() { return carregada; },
+    };
+  }
+
+  // Fechar popovers: a click outside or Escape closes every open color popover.
+  const abertos = new Set();
+  document.addEventListener('mousedown', (ev) => {
+    for (const p of [...abertos]) if (!p.el.contains(ev.target)) p.fechar();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') for (const p of [...abertos]) p.fechar();
+  });
+
+  /**
+   * The colored dot (●) with its popover of 4 colors. onEscolher(cor) runs when a color is
+   * picked; the caller saves it. setCor(cor) shows the current color.
+   */
+  function criarMarcador({ onEscolher }) {
+    const wrap = document.createElement('span');
+    wrap.className = 'marcador-wrap';
+
+    const botao = document.createElement('button');
+    botao.type = 'button';
+    botao.title = 'Cor da nota';
+    botao.setAttribute('aria-haspopup', 'true');
+
+    const paleta = document.createElement('div');
+    paleta.className = 'paleta';
+    paleta.hidden = true;
+
+    const itens = {};
+    for (const c of CORES) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'm-' + c;
+      b.title = NOMES[c];
+      b.addEventListener('mousedown', (ev) => ev.preventDefault()); // keep the editor selection
+      b.addEventListener('click', () => {
+        fechar();
+        onEscolher(c);
+      });
+      paleta.appendChild(b);
+      itens[c] = b;
+    }
+
+    function fechar() {
+      paleta.hidden = true;
+      abertos.delete(popover);
+    }
+    const popover = { el: wrap, fechar };
+
+    botao.addEventListener('mousedown', (ev) => ev.preventDefault());
+    botao.addEventListener('click', () => {
+      if (paleta.hidden) {
+        paleta.hidden = false;
+        abertos.add(popover);
+      } else {
+        fechar();
+      }
+    });
+
+    wrap.appendChild(botao);
+    wrap.appendChild(paleta);
+
+    return {
+      el: wrap,
+      fechar,
+      setCor(c) {
+        const cor = CORES.includes(c) ? c : 'amarelo';
+        botao.className = 'marcador m-' + cor;
+        for (const k of CORES) itens[k].classList.toggle('ativa', k === cor);
+      },
+    };
+  }
+
+  window.NotasEditor = { criarEditor, criarMarcador, MSG_CONFLITO, CORES, NOMES };
+})();
