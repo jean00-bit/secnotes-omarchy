@@ -188,8 +188,8 @@ pub fn unlock_vault(dir: &Path, password: &str) -> Result<SecretKey, VaultError>
     }
 }
 
-fn write_tmp(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<std::path::PathBuf> {
-    let tmp = dir.join(format!(".{name}.tmp"));
+fn write_tmp(dir: &Path, tmp_name: &str, bytes: &[u8]) -> io::Result<std::path::PathBuf> {
+    let tmp = dir.join(tmp_name);
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -211,7 +211,7 @@ fn write_tmp(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<std::path::Path
 
 /// Writes `.<name>.tmp`, fsyncs it, renames over `name` (replacing it), then fsyncs the dir.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let tmp = write_tmp(dir, name, bytes)?;
+    let tmp = write_tmp(dir, &format!(".{name}.tmp"), bytes)?;
     let res = fs::rename(&tmp, dir.join(name)).and_then(|_| File::open(dir)?.sync_all());
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -220,13 +220,43 @@ pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Like `write_atomic` but never replaces an existing `name`: fails with
-/// `ErrorKind::AlreadyExists` (hard_link is atomic and no-clobber).
+/// `ErrorKind::AlreadyExists`. Prefers hard_link (atomic, no-clobber); on
+/// filesystems without hard links (FUSE, FAT, some SMB) falls back to O_EXCL.
 pub fn write_new_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let tmp = write_tmp(dir, name, bytes)?;
+    let mut rnd = [0u8; 8];
+    {
+        use chacha20poly1305::aead::{rand_core::RngCore, OsRng};
+        OsRng.fill_bytes(&mut rnd);
+    }
+    let tmp = write_tmp(dir, &format!(".{name}.{}.tmp", hex::encode(rnd)), bytes)?;
     let res = fs::hard_link(&tmp, dir.join(name));
     let _ = fs::remove_file(&tmp);
-    res?;
+    match res {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => publish_create_new(dir, name, bytes)?,
+    }
     File::open(dir)?.sync_all()
+}
+
+/// Fallback publish: create the destination with O_EXCL and write it directly.
+/// A partial file we created is removed on failure.
+fn publish_create_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let dest = dir.join(name);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&dest)?; // AlreadyExists propagates untouched
+    let r = f.write_all(bytes).and_then(|_| f.sync_all());
+    if r.is_err() {
+        drop(f);
+        let _ = fs::remove_file(&dest);
+    }
+    r
 }
 
 #[cfg(test)]
@@ -365,5 +395,16 @@ mod tests {
         let d = TempDir::new().unwrap();
         fs::write(d.path().join("cofre.json"), mk("argon2id", 64, &sh, &good)).unwrap();
         assert_eq!(unlock_vault(d.path(), "pw").unwrap().as_bytes(), &[9u8; 32]);
+    }
+
+    #[test]
+    fn publish_create_new_fallback_writes_and_refuses_existing() {
+        let d = TempDir::new().unwrap();
+        publish_create_new(d.path(), "cofre.json", b"conteudo").unwrap();
+        assert_eq!(fs::read(d.path().join("cofre.json")).unwrap(), b"conteudo");
+        let e = publish_create_new(d.path(), "cofre.json", b"outro").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(d.path().join("cofre.json")).unwrap(), b"conteudo");
+        assert_eq!(snapshot(d.path()).len(), 1);
     }
 }
