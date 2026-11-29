@@ -3,10 +3,21 @@
   "productName": "Notas Seguras",
   "version": "0.1.0",
   "identifier": "com.jean.notasseguras",
-  "build": { "frontendDist": "../ui" },
+  "build": {
+    "frontendDist": "../ui"
+  },
   "app": {
     "windows": [],
-    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'" }
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'"
+    },
+    "withGlobalTauri": true
   },
-  "bundle": { "active": false, "targets": [], "icon": ["icons/icon.png"] }
+  "bundle": {
+    "active": false,
+    "targets": [],
+    "icon": [
+      "icons/icon.png"
+    ]
+  }
 }

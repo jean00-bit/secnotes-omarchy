@@ -1,0 +1,1182 @@
+//! App state, Tauri commands, windows, folder watcher and the lock/geometry pollers.
+//!
+//! Locking rules: the state mutex is never held while calling `hyprctl`, decrypting,
+//! scanning the folder, writing `local.json` or waiting for the UI, and never across an
+//! `.await` (every command does its work inside `spawn_blocking`).
+use crate::crypto::SecretKey;
+use crate::hypr::{self, LIST_TITLE, NOTE_TITLE_PREFIX};
+use crate::local::{self, Geometry, LocalState};
+use crate::note::{new_note_id, Color, Note};
+use crate::sanitize::{preview_text, sanitize_html};
+use crate::store::{self, Hash, SaveOutcome, WatchHandle};
+use crate::vault::{self, FolderState};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Listener, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+use zeroize::Zeroize;
+
+pub const UNLOCK_LABEL: &str = "unlock";
+pub const UNLOCK_TITLE: &str = "notas-seguras-desbloquear";
+pub const LIST_LABEL: &str = "lista";
+pub const NOTE_LABEL_PREFIX: &str = "note-";
+
+pub const EV_NOTAS_MUDARAM: &str = "notas-mudaram";
+pub const EV_CONFLITO: &str = "nota-salva-conflito";
+pub const EV_SALVAR_AGORA: &str = "salvar-agora";
+pub const EV_SALVO: &str = "salvo";
+
+const MSG_BLOQUEADO: &str = "Bloqueado";
+const MSG_ALTERADA: &str = "Esta nota foi alterada em outro PC. Abra-a de novo antes de excluir.";
+const MSG_SEM_PASTA: &str = "Nenhuma pasta escolhida";
+const MSG_INTERNO: &str = "Erro interno";
+
+const LOCK_POLL: Duration = Duration::from_secs(2);
+const GEOMETRY_POLL: Duration = Duration::from_secs(3);
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
+const PLACE_TIMEOUT: Duration = Duration::from_secs(2);
+const PLACE_STEP: Duration = Duration::from_millis(100);
+/// `store::scan`/`store::read` refuse files over 1 MiB; keep the plaintext JSON well under it.
+const MAX_NOTE_JSON: usize = 1024 * 1024 - 4096;
+
+// ---------------------------------------------------------------------------------------
+// Pure helpers (unit tested)
+// ---------------------------------------------------------------------------------------
+
+pub fn geometry_changed(old: Option<&Geometry>, new: &Geometry) -> bool {
+    old != Some(new)
+}
+
+/// Key used for `LocalState.abertas` and in window titles: the file name without a trailing
+/// `.note`. Deviation from the plan (which keys `abertas` by note id): a conflict copy has
+/// the same id as the original, and both may be open at once, so the key must be per file.
+pub fn file_key(file: &str) -> String {
+    file.strip_suffix(".note").unwrap_or(file).to_string()
+}
+
+/// `note-<id>` for the main file (`<id>.note`); `note-<id>-<8 hex>` for any other file with
+/// that id (conflict copies). The suffix is the first 8 hex chars of sha256(file name) rather
+/// than of the file stem: Drive copies are named `<id> (1).note`, `<id> (2).note`, whose stems
+/// all start with the id and contain characters not allowed in labels.
+pub fn note_label(id: &str, file: &str) -> String {
+    if file_key(file) == id {
+        format!("{NOTE_LABEL_PREFIX}{id}")
+    } else {
+        let h = Sha256::digest(file.as_bytes());
+        format!("{NOTE_LABEL_PREFIX}{id}-{}", &hex::encode(h)[..8])
+    }
+}
+
+/// `notas-seguras-nota-<file key>`: unique per file, matched by the geometry poller.
+pub fn note_title(file: &str) -> String {
+    format!("{NOTE_TITLE_PREFIX}{}", file_key(file))
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn note_url(file: &str, id: &str) -> String {
+    format!("note.html?file={}&id={}", percent_encode(file), percent_encode(id))
+}
+
+/// A note window that closes while a lock is in progress, or after the key is gone, was
+/// closed by the lock; otherwise the user closed it.
+pub fn closed_by_lock(locking: bool, unlocked: bool) -> bool {
+    locking || !unlocked
+}
+
+/// User close removes the note from the reopen set; lock close keeps it. True if changed.
+pub fn on_note_closed(abertas: &mut BTreeMap<String, Geometry>, key: &str, by_lock: bool) -> bool {
+    !by_lock && abertas.remove(key).is_some()
+}
+
+/// Updates `abertas` from parsed `hyprctl clients` for note windows this run has open
+/// (`open_keys`). True if anything changed.
+pub fn merge_geometries(
+    abertas: &mut BTreeMap<String, Geometry>,
+    clients: &[(String, String, Geometry)],
+    open_keys: &HashSet<String>,
+) -> bool {
+    let mut changed = false;
+    for (title, _addr, g) in clients {
+        let Some(key) = title.strip_prefix(NOTE_TITLE_PREFIX) else { continue };
+        if !open_keys.contains(key) {
+            continue;
+        }
+        if geometry_changed(abertas.get(key), g) {
+            abertas.insert(key.to_string(), g.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub fn lock_transition(prev: Option<bool>, now: Option<bool>) -> bool {
+    now == Some(true) && prev != Some(true)
+}
+
+pub fn validate_new_password(senha: &str, confirmacao: &str) -> Result<(), String> {
+    if senha != confirmacao {
+        return Err("As senhas não conferem".into());
+    }
+    if senha.chars().count() < 8 {
+        return Err("A senha precisa ter pelo menos 8 caracteres".into());
+    }
+    Ok(())
+}
+
+pub fn pasta_estado_str(s: Option<FolderState>) -> &'static str {
+    match s {
+        None => "none",
+        Some(FolderState::Missing) => "missing",
+        Some(FolderState::Empty) => "empty",
+        Some(FolderState::HasVault) => "has_vault",
+        Some(FolderState::NotEmptyNoVault) => "not_empty_no_vault",
+    }
+}
+
+pub fn parse_color(s: &str) -> Result<Color, String> {
+    match s {
+        "verde" => Ok(Color::Verde),
+        "amarelo" => Ok(Color::Amarelo),
+        "vermelho" => Ok(Color::Vermelho),
+        "azul" => Ok(Color::Azul),
+        _ => Err("Cor inválida".into()),
+    }
+}
+
+pub fn hash_for_delete(hashes: &HashMap<String, Hash>, file: &str) -> Result<Hash, String> {
+    hashes.get(file).copied().ok_or_else(|| MSG_ALTERADA.to_string())
+}
+
+/// (file, id) of scanned files whose key is in `abertas`, in scan order.
+pub fn reopen_targets(abertas: &BTreeMap<String, Geometry>, files: &[(String, String)]) -> Vec<(String, String)> {
+    files.iter().filter(|(f, _)| abertas.contains_key(&file_key(f))).cloned().collect()
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------------------
+
+/// What this run last read or wrote for a file. Used by `salvar_nota` as the expected hash.
+/// Deliberately NOT refreshed by `listar`'s scan: if the list rescans after a remote change
+/// while the note has unsaved edits, the save must still detect the change and write a
+/// conflict copy (Review Focus).
+#[derive(Clone)]
+struct Lido {
+    hash: Hash,
+    id: String,
+    criada_em: i64,
+}
+
+#[derive(Default)]
+pub struct AppState {
+    /// `Arc` so commands can use the key without holding the mutex; dropping the last `Arc`
+    /// zeroizes and munlocks it (`SecretKey: Drop`).
+    key: Option<Arc<SecretKey>>,
+    dir: Option<PathBuf>,
+    /// Last hash seen per file (scan, read or save). Used by `excluir_nota`.
+    hashes: HashMap<String, Hash>,
+    lidos: HashMap<String, Lido>,
+    local: LocalState,
+    local_writable: bool,
+    watcher: Option<WatchHandle>,
+    locking: bool,
+    /// Bumped on every unlock and lock; pollers and in-flight commands from an older
+    /// generation stop or discard their results.
+    generation: u64,
+    /// Open note windows: label -> file.
+    janelas: HashMap<String, String>,
+}
+
+pub struct Shared {
+    state: Mutex<AppState>,
+    /// Serializes `local.json` writes so a stale snapshot can never land last.
+    save_local_lock: Mutex<()>,
+    /// Set in `setup` (`init_data_dir`), i.e. only in the primary instance: a second launch
+    /// is exited by the single-instance plugin before setup and creates nothing.
+    data_dir: OnceLock<PathBuf>,
+}
+
+impl Shared {
+    /// Loads `local.json` (an existing but unreadable file disables writes for this run)
+    /// and prepares the per-run webview data directory.
+    pub fn init() -> Shared {
+        let (local, local_writable) = match local::load_local_from(&local::local_path()) {
+            Ok(s) => (s, true),
+            Err(e) => {
+                eprintln!(
+                    "notas-seguras: local.json existe mas não pôde ser lido ({}); não será regravado nesta execução",
+                    e.kind()
+                );
+                (LocalState::default(), false)
+            }
+        };
+        Shared {
+            state: Mutex::new(AppState { local, local_writable, ..Default::default() }),
+            save_local_lock: Mutex::new(()),
+            data_dir: OnceLock::new(),
+        }
+    }
+}
+
+/// Called from `setup`, before any window is created.
+pub fn init_data_dir(app: &AppHandle) {
+    let _ = app.state::<Shared>().data_dir.set(prepare_data_dir());
+}
+
+fn data_dir(app: &AppHandle) -> PathBuf {
+    app.state::<Shared>().data_dir.get_or_init(prepare_data_dir).clone()
+}
+
+fn lock_ignoring_poison<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn st(app: &AppHandle) -> MutexGuard<'_, AppState> {
+    lock_ignoring_poison(&app.state::<Shared>().inner().state)
+}
+
+fn data_base_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("notas-seguras")
+}
+
+/// `$XDG_RUNTIME_DIR/notas-seguras/<pid>` (tmpfs). Also removes directories left by runs
+/// that were killed (their pid no longer exists).
+fn prepare_data_dir() -> PathBuf {
+    let base = data_base_dir();
+    if let Ok(rd) = std::fs::read_dir(&base) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.parse::<u32>().is_ok() && !Path::new("/proc").join(&name).exists() {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    let dir = base.join(std::process::id().to_string());
+    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir) {
+        eprintln!("notas-seguras: não foi possível criar o diretório temporário do webview ({})", e.kind());
+    }
+    dir
+}
+
+fn persist_local(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    let _g = lock_ignoring_poison(&shared.save_local_lock);
+    let snap = {
+        let s = lock_ignoring_poison(&shared.state);
+        if !s.local_writable {
+            return;
+        }
+        LocalState { pasta: s.local.pasta.clone(), abertas: s.local.abertas.clone() }
+    };
+    if let Err(e) = local::save_local(&snap) {
+        eprintln!("notas-seguras: não foi possível gravar local.json ({})", e.kind());
+    }
+}
+
+/// Key, folder and generation, or "Bloqueado". While a lock is in progress only the
+/// flush (`salvar_nota`, `during_lock = true`) may still use the key.
+fn unlocked(app: &AppHandle, during_lock: bool) -> Result<(Arc<SecretKey>, PathBuf, u64), String> {
+    let s = st(app);
+    match (&s.key, &s.dir) {
+        (Some(k), Some(d)) if during_lock || !s.locking => Ok((k.clone(), d.clone(), s.generation)),
+        _ => Err(MSG_BLOQUEADO.into()),
+    }
+}
+
+fn is_unlocked(app: &AppHandle) -> bool {
+    st(app).key.is_some()
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|_| MSG_INTERNO.to_string())?
+}
+
+// ---------------------------------------------------------------------------------------
+// Windows
+// ---------------------------------------------------------------------------------------
+
+fn builder<'a>(app: &'a AppHandle, label: &str, url: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let data_dir = data_dir(app);
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+        // Ephemeral WebKit context: no cookies, cache, localStorage or IndexedDB on disk.
+        .incognito(true)
+        // Anything WebKit still writes goes to the per-run tmpfs directory.
+        .data_directory(data_dir)
+}
+
+fn hypr_address(title: &str) -> Option<String> {
+    let clients = hypr::hyprctl_json(&["clients"])?;
+    hypr::parse_clients(&clients, &HashMap::new(), title)
+        .into_iter()
+        .find(|(t, _, _)| t == title)
+        .map(|(_, a, _)| a)
+}
+
+fn bring_to_front(w: &WebviewWindow, title: &str) {
+    let _ = w.show();
+    let _ = w.unminimize();
+    let focused = hypr_address(title).is_some_and(|a| hypr::focus_window(&a));
+    if !focused {
+        let _ = w.set_focus();
+    }
+}
+
+pub fn open_unlock(app: &AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window(UNLOCK_LABEL) {
+        bring_to_front(&w, UNLOCK_TITLE);
+        return Ok(());
+    }
+    builder(app, UNLOCK_LABEL, "unlock.html")
+        .title(UNLOCK_TITLE)
+        .inner_size(420.0, 360.0)
+        .center()
+        .build()
+        .map(|_| ())
+        .map_err(|_| "Não foi possível abrir a janela".to_string())
+}
+
+fn open_list(app: &AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window(LIST_LABEL) {
+        bring_to_front(&w, LIST_TITLE);
+        return Ok(());
+    }
+    builder(app, LIST_LABEL, "list.html")
+        .title(LIST_TITLE)
+        .inner_size(380.0, 560.0)
+        .build()
+        .map(|_| ())
+        .map_err(|_| "Não foi possível abrir a lista".to_string())
+}
+
+fn window_for_file(app: &AppHandle, file: &str) -> Option<(String, WebviewWindow)> {
+    let label = st(app).janelas.iter().find(|(_, f)| f.as_str() == file).map(|(l, _)| l.clone())?;
+    app.get_webview_window(&label).map(|w| (label, w))
+}
+
+/// Focuses the note's window if open, otherwise creates it and restores its geometry.
+fn open_note_window(app: &AppHandle, file: &str, id: &str) -> Result<(), String> {
+    if let Some((_, w)) = window_for_file(app, file) {
+        bring_to_front(&w, &note_title(file));
+        return Ok(());
+    }
+    let base = note_label(id, file);
+    let mut label = base.clone();
+    let mut n = 2;
+    while app.get_webview_window(&label).is_some() {
+        label = format!("{base}-{n}");
+        n += 1;
+    }
+    builder(app, &label, &note_url(file, id))
+        .title(note_title(file))
+        .inner_size(300.0, 300.0)
+        .decorations(false)
+        .build()
+        .map_err(|_| "Não foi possível abrir a nota".to_string())?;
+    st(app).janelas.insert(label, file.to_string());
+    spawn_placement(app.clone(), file.to_string());
+    Ok(())
+}
+
+/// Waits (up to 2 s) for Hyprland to report the new window, then restores the saved geometry,
+/// or records the current one if the note had none.
+fn spawn_placement(app: AppHandle, file: String) {
+    thread::spawn(move || {
+        let title = note_title(&file);
+        let key = file_key(&file);
+        let deadline = Instant::now() + PLACE_TIMEOUT;
+        loop {
+            if let Some(clients) = hypr::hyprctl_json(&["clients"]) {
+                let names = hypr::hyprctl_json(&["monitors"])
+                    .map(|j| hypr::parse_monitor_names(&j))
+                    .unwrap_or_default();
+                let found = hypr::parse_clients(&clients, &names, &title)
+                    .into_iter()
+                    .find(|(t, _, _)| *t == title);
+                if let Some((_, addr, current)) = found {
+                    let saved = {
+                        let mut s = st(&app);
+                        let still_open = s.key.is_some() && s.janelas.values().any(|f| *f == file);
+                        if !still_open {
+                            return;
+                        }
+                        match s.local.abertas.get(&key) {
+                            Some(g) => Some(g.clone()),
+                            None => {
+                                s.local.abertas.insert(key.clone(), current);
+                                None
+                            }
+                        }
+                    };
+                    match saved {
+                        Some(g) => {
+                            let _ = hypr::place_window(&addr, &g);
+                        }
+                        None => persist_local(&app),
+                    }
+                    return;
+                }
+            }
+            if Instant::now() >= deadline {
+                return;
+            }
+            thread::sleep(PLACE_STEP);
+        }
+    });
+}
+
+/// Reads `hyprctl clients` and saves changed geometry of open notes.
+fn sync_geometries(app: &AppHandle) {
+    let Some(clients) = hypr::hyprctl_json(&["clients"]) else { return };
+    let names = hypr::hyprctl_json(&["monitors"]).map(|j| hypr::parse_monitor_names(&j)).unwrap_or_default();
+    let parsed = hypr::parse_clients(&clients, &names, NOTE_TITLE_PREFIX);
+    let changed = {
+        let mut s = st(app);
+        if s.key.is_none() {
+            return;
+        }
+        let open: HashSet<String> = s.janelas.values().map(|f| file_key(f)).collect();
+        merge_geometries(&mut s.local.abertas, &parsed, &open)
+    };
+    if changed {
+        persist_local(app);
+    }
+}
+
+pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    if !matches!(event, WindowEvent::Destroyed) || !window.label().starts_with(NOTE_LABEL_PREFIX) {
+        return;
+    }
+    let app = window.app_handle();
+    let changed = {
+        let mut s = st(app);
+        match s.janelas.remove(window.label()) {
+            Some(file) => {
+                let by_lock = closed_by_lock(s.locking, s.key.is_some());
+                on_note_closed(&mut s.local.abertas, &file_key(&file), by_lock)
+            }
+            None => false,
+        }
+    };
+    if changed {
+        persist_local(app);
+    }
+}
+
+pub fn on_run_event(app: &AppHandle, event: RunEvent) {
+    match event {
+        // Last window closed: exit, unless a lock is replacing the windows.
+        RunEvent::ExitRequested { code: None, api, .. } => {
+            if st(app).locking {
+                api.prevent_exit();
+            }
+        }
+        RunEvent::Exit => {
+            let (key, watcher) = {
+                let mut s = st(app);
+                s.generation += 1;
+                (s.key.take(), s.watcher.take())
+            };
+            drop(watcher);
+            drop(key);
+            if let Some(dir) = app.state::<Shared>().data_dir.get() {
+                let _ = std::fs::remove_dir_all(dir);
+                if let Some(parent) = dir.parent() {
+                    let _ = std::fs::remove_dir(parent); // only if empty
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Second launch: bring the list forward, or the unlock window when locked.
+pub fn on_second_instance(app: &AppHandle) {
+    let app = app.clone();
+    thread::spawn(move || {
+        let _ = if is_unlocked(&app) { open_list(&app) } else { open_unlock(&app) };
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Unlock / lock
+// ---------------------------------------------------------------------------------------
+
+fn post_unlock(app: &AppHandle, dir: PathBuf, key: SecretKey) -> Result<(), String> {
+    let key = Arc::new(key);
+    let scan = store::scan(&dir, &key);
+    let handle = app.clone();
+    let watcher = match store::watch(&dir, move || {
+        let _ = handle.emit(EV_NOTAS_MUDARAM, ());
+    }) {
+        Ok(w) => Some(w),
+        Err(_) => {
+            eprintln!("notas-seguras: não foi possível observar a pasta");
+            None
+        }
+    };
+    let files: Vec<(String, String)> = scan.entries.iter().map(|e| (e.file.clone(), e.note.id.clone())).collect();
+    let (gen, targets) = {
+        let mut s = st(app);
+        if s.key.is_some() {
+            // A concurrent unlock already won; the new key and watcher are dropped here.
+            return Ok(());
+        }
+        s.key = Some(key);
+        s.dir = Some(dir);
+        s.hashes = scan.entries.iter().map(|e| (e.file.clone(), e.hash)).collect();
+        s.lidos.clear();
+        s.janelas.clear();
+        s.watcher = watcher;
+        s.locking = false;
+        s.generation += 1;
+        (s.generation, reopen_targets(&s.local.abertas, &files))
+    };
+    spawn_pollers(app, gen);
+    open_list(app)?;
+    for (file, id) in targets {
+        let _ = open_note_window(app, &file, &id);
+    }
+    if let Some(w) = app.get_webview_window(UNLOCK_LABEL) {
+        let _ = w.destroy();
+    }
+    Ok(())
+}
+
+fn alive(app: &AppHandle, gen: u64) -> bool {
+    let s = st(app);
+    s.generation == gen && s.key.is_some()
+}
+
+fn spawn_pollers(app: &AppHandle, gen: u64) {
+    let a = app.clone();
+    thread::spawn(move || {
+        let mut prev = None;
+        loop {
+            thread::sleep(LOCK_POLL);
+            if !alive(&a, gen) {
+                return;
+            }
+            let now = hypr::hyprctl_json(&["monitors"]).and_then(|j| hypr::parse_locked(&j));
+            if lock_transition(prev, now) {
+                do_lock(&a);
+                return;
+            }
+            if now.is_some() {
+                prev = now;
+            }
+        }
+    });
+    let a = app.clone();
+    thread::spawn(move || loop {
+        thread::sleep(GEOMETRY_POLL);
+        if !alive(&a, gen) {
+            return;
+        }
+        sync_geometries(&a);
+    });
+}
+
+/// Emits `salvar-agora` to each note window and waits up to `timeout` in total for as many
+/// `salvo` replies. Proceeds anyway on timeout.
+fn flush_notes(app: &AppHandle, labels: &[String], timeout: Duration) {
+    if labels.is_empty() {
+        return;
+    }
+    let (tx, rx) = mpsc::channel::<()>();
+    let id = app.listen_any(EV_SALVO, move |_| {
+        let _ = tx.send(());
+    });
+    for l in labels {
+        let _ = app.emit_to(l.as_str(), EV_SALVAR_AGORA, ());
+    }
+    let deadline = Instant::now() + timeout;
+    let mut got = 0;
+    while got < labels.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || rx.recv_timeout(left).is_err() {
+            break;
+        }
+        got += 1;
+    }
+    app.unlisten(id);
+}
+
+/// Flush notes, close every window, drop the key, stop the watcher, show the unlock window.
+/// Must not run on the main thread (it waits for the UI).
+pub fn do_lock(app: &AppHandle) {
+    let labels: Vec<String> = {
+        let mut s = st(app);
+        if s.locking || s.key.is_none() {
+            return;
+        }
+        s.locking = true;
+        s.janelas.keys().cloned().collect()
+    };
+    sync_geometries(app);
+    flush_notes(app, &labels, FLUSH_TIMEOUT);
+    let unlock_ok = open_unlock(app).is_ok();
+    for (label, w) in app.webview_windows() {
+        if label != UNLOCK_LABEL {
+            let _ = w.destroy();
+        }
+    }
+    let (key, watcher) = {
+        let mut s = st(app);
+        s.generation += 1;
+        s.hashes.clear();
+        s.lidos.clear();
+        s.janelas.clear();
+        s.dir = None;
+        s.locking = false;
+        (s.key.take(), s.watcher.take())
+    };
+    drop(watcher);
+    drop(key); // zeroized when in-flight commands release their Arc clones
+    if !unlock_ok {
+        eprintln!("notas-seguras: não foi possível abrir a tela de senha; saindo");
+        app.exit(0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct EstadoInicial {
+    pasta: Option<String>,
+    pasta_estado: &'static str,
+}
+
+/// Never creates anything.
+#[tauri::command]
+pub async fn estado_inicial(app: AppHandle) -> Result<EstadoInicial, String> {
+    blocking(move || {
+        let pasta = st(&app).local.pasta.clone();
+        let estado = pasta.as_deref().map(vault::folder_state);
+        Ok(EstadoInicial {
+            pasta: pasta.map(|p| p.to_string_lossy().into_owned()),
+            pasta_estado: pasta_estado_str(estado),
+        })
+    })
+    .await
+}
+
+/// Native folder picker. Saves the choice; if a different folder is chosen while unlocked,
+/// locks (the key belongs to the old folder's vault).
+#[tauri::command]
+pub async fn escolher_pasta(app: AppHandle) -> Result<Option<String>, String> {
+    blocking(move || {
+        let current = st(&app).local.pasta.clone();
+        let mut dialog = app.dialog().file().set_title("Escolha a pasta das notas");
+        if let Some(p) = current.as_ref().filter(|p| p.is_dir()) {
+            dialog = dialog.set_directory(p);
+        }
+        let Some(picked) = dialog.blocking_pick_folder() else { return Ok(None) };
+        let path = picked.into_path().map_err(|_| "Pasta inválida".to_string())?;
+        let (changed, was_unlocked) = {
+            let mut s = st(&app);
+            let changed = s.local.pasta.as_ref() != Some(&path);
+            s.local.pasta = Some(path.clone());
+            (changed, s.key.is_some())
+        };
+        persist_local(&app);
+        if changed && was_unlocked {
+            do_lock(&app);
+        }
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+fn chosen_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    let s = st(app);
+    if s.key.is_some() {
+        return Err("Já está desbloqueado".into());
+    }
+    s.local.pasta.clone().ok_or_else(|| MSG_SEM_PASTA.to_string())
+}
+
+/// Creates the vault in the chosen folder and unlocks (same follow-up as `desbloquear`).
+#[tauri::command]
+pub async fn criar_cofre(app: AppHandle, mut senha: String, mut confirmacao: String) -> Result<(), String> {
+    blocking(move || {
+        let valid = validate_new_password(&senha, &confirmacao);
+        confirmacao.zeroize();
+        let res = valid.and_then(|()| chosen_folder(&app)).and_then(|dir| {
+            vault::create_vault(&dir, &senha).map(|k| (dir, k)).map_err(|e| e.to_string())
+        });
+        senha.zeroize();
+        let (dir, key) = res?;
+        post_unlock(&app, dir, key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn desbloquear(app: AppHandle, mut senha: String) -> Result<(), String> {
+    blocking(move || {
+        let res = chosen_folder(&app).and_then(|dir| {
+            vault::unlock_vault(&dir, &senha).map(|k| (dir, k)).map_err(|e| e.to_string())
+        });
+        senha.zeroize();
+        let (dir, key) = res?;
+        post_unlock(&app, dir, key)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct NotaResumo {
+    id: String,
+    file: String,
+    cor: Color,
+    preview: String,
+    editada_em: i64,
+    conflito: bool,
+}
+
+#[derive(Serialize)]
+pub struct Lista {
+    notas: Vec<NotaResumo>,
+    ilegiveis: usize,
+    /// True when the folder could not be listed (e.g. Drive not mounted).
+    pasta_indisponivel: bool,
+}
+
+#[tauri::command]
+pub async fn listar(app: AppHandle) -> Result<Lista, String> {
+    blocking(move || {
+        let (key, dir, gen) = unlocked(&app, false)?;
+        let r = store::scan(&dir, &key);
+        drop(key);
+        if !r.pasta_indisponivel {
+            let mut s = st(&app);
+            if s.generation == gen {
+                s.hashes = r.entries.iter().map(|e| (e.file.clone(), e.hash)).collect();
+            }
+        }
+        Ok(Lista {
+            notas: r
+                .entries
+                .into_iter()
+                .map(|e| NotaResumo {
+                    preview: preview_text(&e.note.html, 120),
+                    id: e.note.id,
+                    file: e.file,
+                    cor: e.note.cor,
+                    editada_em: e.note.editada_em,
+                    conflito: e.conflito,
+                })
+                .collect(),
+            ilegiveis: r.unreadable,
+            pasta_indisponivel: r.pasta_indisponivel,
+        })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct NotaLida {
+    id: String,
+    file: String,
+    cor: Color,
+    html: String,
+}
+
+#[tauri::command]
+pub async fn ler_nota(app: AppHandle, file: String) -> Result<NotaLida, String> {
+    blocking(move || {
+        let (key, dir, gen) = unlocked(&app, false)?;
+        let (note, hash) = store::read(&dir, &key, &file).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "Nota não encontrada".to_string(),
+            _ => "Não foi possível ler a nota".to_string(),
+        })?;
+        drop(key);
+        {
+            let mut s = st(&app);
+            if s.generation == gen {
+                s.hashes.insert(file.clone(), hash);
+                s.lidos.insert(file.clone(), Lido { hash, id: note.id.clone(), criada_em: note.criada_em });
+            }
+        }
+        Ok(NotaLida { id: note.id, file, cor: note.cor, html: note.html })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct Salvo {
+    file: String,
+    conflito: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct ConflitoPayload {
+    file: String,
+    original: Option<String>,
+}
+
+#[tauri::command]
+pub async fn salvar_nota(
+    app: AppHandle,
+    file: Option<String>,
+    id: String,
+    cor: String,
+    html: String,
+) -> Result<Salvo, String> {
+    blocking(move || {
+        let cor = parse_color(&cor)?;
+        if !valid_id(&id) {
+            return Err("Nota inválida".into());
+        }
+        let (key, dir, gen) = unlocked(&app, true)?;
+        let now = now_ms();
+        let (expected, criada_em) = match &file {
+            Some(f) => match st(&app).lidos.get(f) {
+                Some(l) if l.id != id => return Err("Nota inválida".into()),
+                Some(l) => (Some(l.hash), l.criada_em),
+                // Never read in this run: no expected hash, so an existing file is never
+                // overwritten (store::save writes a conflict copy).
+                None => (None, now),
+            },
+            None => (None, now),
+        };
+        let note = Note { id: id.clone(), cor, html: sanitize_html(&html), criada_em, editada_em: now };
+        if serde_json::to_vec(&note).map(|v| v.len()).unwrap_or(usize::MAX) > MAX_NOTE_JSON {
+            return Err("A nota ficou grande demais".into());
+        }
+        let out = store::save(&dir, &key, &note, file.as_deref(), expected)
+            .map_err(|_| "Não foi possível salvar a nota".to_string())?;
+        drop(key);
+        let (new_file, hash, conflito) = match out {
+            SaveOutcome::Saved { file, hash } => (file, hash, false),
+            SaveOutcome::Conflict { file, hash } => (file, hash, true),
+        };
+        let retitle = {
+            let mut s = st(&app);
+            if s.generation != gen {
+                return Ok(Salvo { file: new_file, conflito });
+            }
+            s.hashes.insert(new_file.clone(), hash);
+            s.lidos.insert(new_file.clone(), Lido { hash, id: id.clone(), criada_em });
+            let mut retitle = None;
+            if conflito {
+                if let Some(old) = &file {
+                    // The window now edits the new file: retarget it and its saved geometry.
+                    if let Some(label) = s.janelas.iter().find(|(_, f)| *f == old).map(|(l, _)| l.clone()) {
+                        s.janelas.insert(label.clone(), new_file.clone());
+                        if let Some(g) = s.local.abertas.remove(&file_key(old)) {
+                            s.local.abertas.insert(file_key(&new_file), g);
+                        }
+                        retitle = Some(label);
+                    }
+                }
+            }
+            retitle
+        };
+        if conflito {
+            if let Some(w) = retitle.and_then(|l| app.get_webview_window(&l)) {
+                let _ = w.set_title(&note_title(&new_file));
+                persist_local(&app);
+            }
+            let _ = app.emit_to(LIST_LABEL, EV_CONFLITO, ConflitoPayload { file: new_file.clone(), original: file });
+        }
+        Ok(Salvo { file: new_file, conflito })
+    })
+    .await
+}
+
+/// New `amarelo` note with empty html, saved, opened in the current workspace.
+#[tauri::command]
+pub async fn nova_nota(app: AppHandle) -> Result<(), String> {
+    blocking(move || {
+        let (key, dir, gen) = unlocked(&app, false)?;
+        let now = now_ms();
+        let note = Note { id: new_note_id(), cor: Color::Amarelo, html: String::new(), criada_em: now, editada_em: now };
+        let out = store::save(&dir, &key, &note, None, None).map_err(|_| "Não foi possível criar a nota".to_string())?;
+        drop(key);
+        let (file, hash) = match out {
+            SaveOutcome::Saved { file, hash } | SaveOutcome::Conflict { file, hash } => (file, hash),
+        };
+        {
+            let mut s = st(&app);
+            if s.generation != gen {
+                return Err(MSG_BLOQUEADO.into());
+            }
+            s.hashes.insert(file.clone(), hash);
+            s.lidos.insert(file.clone(), Lido { hash, id: note.id.clone(), criada_em: now });
+        }
+        open_note_window(&app, &file, &note.id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn abrir_nota(app: AppHandle, file: String) -> Result<(), String> {
+    blocking(move || {
+        let (key, dir, _) = unlocked(&app, false)?;
+        if let Some((_, w)) = window_for_file(&app, &file) {
+            bring_to_front(&w, &note_title(&file));
+            return Ok(());
+        }
+        let (note, _) = store::read(&dir, &key, &file).map_err(|_| "Não foi possível ler a nota".to_string())?;
+        drop(key);
+        open_note_window(&app, &file, &note.id)
+    })
+    .await
+}
+
+/// Closes the note's window, deletes the file (only the version last seen by this run) and
+/// removes it from `abertas`.
+#[tauri::command]
+pub async fn excluir_nota(app: AppHandle, file: String) -> Result<(), String> {
+    blocking(move || {
+        let (_, dir, _) = unlocked(&app, false)?;
+        let hash = hash_for_delete(&st(&app).hashes, &file)?;
+        if let Some((_, w)) = window_for_file(&app, &file) {
+            let _ = w.destroy();
+        }
+        match store::delete(&dir, &file, hash) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // already gone
+            Err(e) if e.to_string() == "nota alterada por fora" => return Err(MSG_ALTERADA.into()),
+            Err(_) => return Err("Não foi possível excluir a nota".into()),
+        }
+        {
+            let mut s = st(&app);
+            s.hashes.remove(&file);
+            s.lidos.remove(&file);
+            s.local.abertas.remove(&file_key(&file));
+        }
+        persist_local(&app);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn abrir_lista(app: AppHandle) -> Result<(), String> {
+    blocking(move || if is_unlocked(&app) { open_list(&app) } else { open_unlock(&app) }).await
+}
+
+#[tauri::command]
+pub async fn bloquear(app: AppHandle) -> Result<(), String> {
+    blocking(move || {
+        do_lock(&app);
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hypr::{LIST_TITLE, NOTE_TITLE_PREFIX};
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn g(ws: &str, x: i32) -> Geometry {
+        Geometry { workspace: ws.into(), monitor: "eDP-1".into(), x, y: 10, w: 300, h: 300 }
+    }
+
+    #[test]
+    fn geometry_changed_detects_move_and_ws() {
+        assert!(geometry_changed(None, &g("1", 0)));
+        assert!(geometry_changed(Some(&g("1", 0)), &g("1", 5)));
+        assert!(geometry_changed(Some(&g("1", 0)), &g("2", 0)));
+        let mut other_mon = g("1", 0);
+        other_mon.monitor = "HDMI-A-1".into();
+        assert!(geometry_changed(Some(&g("1", 0)), &other_mon));
+        let mut resized = g("1", 0);
+        resized.h = 200;
+        assert!(geometry_changed(Some(&g("1", 0)), &resized));
+    }
+
+    #[test]
+    fn geometry_unchanged_is_false() {
+        assert!(!geometry_changed(Some(&g("1", 0)), &g("1", 0)));
+    }
+
+    #[test]
+    fn file_key_strips_note_suffix_only() {
+        assert_eq!(file_key(&format!("{ID}.note")), ID);
+        assert_eq!(file_key("x (1).note"), "x (1)");
+        assert_eq!(file_key("x.note.conflict1"), "x.note.conflict1");
+    }
+
+    fn label_safe(l: &str) -> bool {
+        l.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | ':' | '_'))
+    }
+
+    #[test]
+    fn note_label_main_and_conflict_copies_are_distinct_and_safe() {
+        let main = note_label(ID, &format!("{ID}.note"));
+        assert_eq!(main, format!("note-{ID}"));
+        let copies = [
+            format!("{ID} (1).note"),
+            format!("{ID} (2).note"),
+            format!("{ID}.note.conflict1"),
+            "fedcba9876543210fedcba9876543210.note".to_string(),
+        ];
+        let mut seen = HashSet::from([main.clone()]);
+        for f in &copies {
+            let l = note_label(ID, f);
+            assert!(l.starts_with(&format!("note-{ID}-")), "{l}");
+            assert_eq!(l.len(), main.len() + 9, "{l}");
+            assert!(label_safe(&l), "{l}");
+            assert!(seen.insert(l), "rótulo repetido para {f}");
+        }
+        // Deterministic.
+        assert_eq!(note_label(ID, &copies[0]), note_label(ID, &copies[0]));
+    }
+
+    #[test]
+    fn note_title_has_prefix_and_is_unique_per_file() {
+        assert_eq!(note_title(&format!("{ID}.note")), format!("{NOTE_TITLE_PREFIX}{ID}"));
+        assert_ne!(note_title(&format!("{ID}.note")), note_title(&format!("{ID} (1).note")));
+        assert!(note_title("x (1).note").starts_with(NOTE_TITLE_PREFIX));
+    }
+
+    #[test]
+    fn note_url_encodes_file() {
+        assert_eq!(note_url(&format!("{ID}.note"), ID), format!("note.html?file={ID}.note&id={ID}"));
+        assert_eq!(note_url("x (1)&y=+%.note", ID), format!("note.html?file=x%20%281%29%26y%3D%2B%25.note&id={ID}"));
+        assert_eq!(note_url("ção.note", ID), format!("note.html?file=%C3%A7%C3%A3o.note&id={ID}"));
+    }
+
+    #[test]
+    fn closed_by_lock_when_locking_or_already_locked() {
+        assert!(closed_by_lock(true, true));
+        assert!(closed_by_lock(false, false));
+        assert!(closed_by_lock(true, false));
+        assert!(!closed_by_lock(false, true));
+    }
+
+    #[test]
+    fn closed_by_user_removes_from_open_set() {
+        let mut a = BTreeMap::from([(ID.to_string(), g("1", 0)), ("b".to_string(), g("2", 0))]);
+        assert!(on_note_closed(&mut a, ID, false));
+        assert_eq!(a.keys().collect::<Vec<_>>(), vec!["b"]);
+        assert!(!on_note_closed(&mut a, ID, false));
+    }
+
+    #[test]
+    fn closed_by_lock_keeps_open_set() {
+        let mut a = BTreeMap::from([(ID.to_string(), g("1", 0))]);
+        assert!(!on_note_closed(&mut a, ID, true));
+        assert!(a.contains_key(ID));
+    }
+
+    #[test]
+    fn merge_geometries_updates_only_open_notes_that_moved() {
+        let mut a = BTreeMap::from([("a".to_string(), g("1", 0)), ("b".to_string(), g("1", 0))]);
+        let open = HashSet::from(["a".to_string(), "b".to_string(), "c".to_string()]);
+        let clients = vec![
+            (format!("{NOTE_TITLE_PREFIX}a"), "0x1".into(), g("1", 0)), // unchanged
+            (format!("{NOTE_TITLE_PREFIX}b"), "0x2".into(), g("3", 7)), // moved
+            (format!("{NOTE_TITLE_PREFIX}c"), "0x3".into(), g("2", 1)), // newly seen
+            (format!("{NOTE_TITLE_PREFIX}z"), "0x4".into(), g("2", 1)), // not ours (no window)
+            (LIST_TITLE.to_string(), "0x5".into(), g("2", 1)),
+        ];
+        assert!(merge_geometries(&mut a, &clients, &open));
+        assert_eq!(a["a"], g("1", 0));
+        assert_eq!(a["b"], g("3", 7));
+        assert_eq!(a["c"], g("2", 1));
+        assert!(!a.contains_key("z"));
+        assert_eq!(a.len(), 3);
+        assert!(!merge_geometries(&mut a, &clients, &open));
+    }
+
+    #[test]
+    fn lock_transition_only_on_entering_locked() {
+        assert!(lock_transition(None, Some(true)));
+        assert!(lock_transition(Some(false), Some(true)));
+        assert!(!lock_transition(Some(true), Some(true)));
+        assert!(!lock_transition(Some(false), Some(false)));
+        assert!(!lock_transition(Some(false), None));
+    }
+
+    #[test]
+    fn validate_new_password_rules() {
+        assert!(validate_new_password("12345678", "12345678").is_ok());
+        assert_eq!(validate_new_password("12345678", "12345679").unwrap_err(), "As senhas não conferem");
+        assert_eq!(
+            validate_new_password("1234567", "1234567").unwrap_err(),
+            "A senha precisa ter pelo menos 8 caracteres"
+        );
+        // Counts characters, not bytes.
+        assert!(validate_new_password("çççç", "çççç").is_err());
+        assert!(validate_new_password("çççççççç", "çççççççç").is_ok());
+    }
+
+    #[test]
+    fn pasta_estado_strings() {
+        assert_eq!(pasta_estado_str(None), "none");
+        assert_eq!(pasta_estado_str(Some(FolderState::Missing)), "missing");
+        assert_eq!(pasta_estado_str(Some(FolderState::Empty)), "empty");
+        assert_eq!(pasta_estado_str(Some(FolderState::HasVault)), "has_vault");
+        assert_eq!(pasta_estado_str(Some(FolderState::NotEmptyNoVault)), "not_empty_no_vault");
+    }
+
+    #[test]
+    fn parse_color_accepts_the_four() {
+        assert_eq!(parse_color("verde").unwrap(), Color::Verde);
+        assert_eq!(parse_color("amarelo").unwrap(), Color::Amarelo);
+        assert_eq!(parse_color("vermelho").unwrap(), Color::Vermelho);
+        assert_eq!(parse_color("azul").unwrap(), Color::Azul);
+        assert!(parse_color("roxo").is_err());
+        assert!(parse_color("Verde").is_err());
+    }
+
+    #[test]
+    fn hash_for_delete_requires_cached_hash() {
+        let h = HashMap::from([("a.note".to_string(), [1u8; 32])]);
+        assert_eq!(hash_for_delete(&h, "a.note").unwrap(), [1u8; 32]);
+        assert_eq!(
+            hash_for_delete(&h, "b.note").unwrap_err(),
+            "Esta nota foi alterada em outro PC. Abra-a de novo antes de excluir."
+        );
+    }
+
+    #[test]
+    fn reopen_targets_maps_keys_to_files() {
+        let a = BTreeMap::from([(ID.to_string(), g("1", 0)), ("x (1)".to_string(), g("1", 0)), ("sumiu".to_string(), g("1", 0))]);
+        let files = vec![
+            (format!("{ID}.note"), ID.to_string()),
+            ("x (1).note".to_string(), "idx".to_string()),
+            ("outra.note".to_string(), "ido".to_string()),
+        ];
+        let r = reopen_targets(&a, &files);
+        assert_eq!(r, vec![(format!("{ID}.note"), ID.to_string()), ("x (1).note".to_string(), "idx".to_string())]);
+    }
+}

@@ -116,6 +116,24 @@ pub fn scan(dir: &Path, key: &SecretKey) -> ScanResult {
     ScanResult { entries, unreadable, pasta_indisponivel: false }
 }
 
+/// Reads and decrypts one note. Read-only. Same name/vault/size rules as `scan`/`save`.
+pub fn read(dir: &Path, key: &SecretKey, file: &str) -> io::Result<(Note, Hash)> {
+    check_name(file)?;
+    check_not_vault(file)?;
+    let path = dir.join(file);
+    let md = fs::symlink_metadata(&path)?;
+    if !md.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "não é um arquivo regular"));
+    }
+    if md.len() > MAX_FILE_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "arquivo grande demais"));
+    }
+    let bytes = fs::read(&path)?;
+    let note = decode_note(key, &bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "não foi possível ler a nota"))?;
+    Ok((note, sha(&bytes)))
+}
+
 fn write_conflict_copy(dir: &Path, bytes: &[u8]) -> io::Result<SaveOutcome> {
     loop {
         let file = format!("{}.note", new_note_id());
@@ -455,5 +473,29 @@ mod tests {
         fs::write(d.path().join(".oculto.tmp"), b"x").unwrap();
         fs::write(d.path().join("novo.note"), b"x").unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(3)).is_ok());
+    }
+
+    #[test]
+    fn read_returns_note_and_scan_hash() {
+        let d = TempDir::new().unwrap();
+        let k = random_key();
+        let n = mk(&new_note_id(), "<b>oi</b>", 5);
+        let (file, hash) = saved(save(d.path(), &k, &n, None, None).unwrap());
+        let (got, h) = read(d.path(), &k, &file).unwrap();
+        assert_eq!(got, n);
+        assert_eq!(h, hash);
+        assert_eq!(scan(d.path(), &k).entries[0].hash, h);
+    }
+
+    #[test]
+    fn read_refuses_bad_names_vault_and_undecryptable() {
+        let d = TempDir::new().unwrap();
+        let k = random_key();
+        fs::write(d.path().join("cofre.json"), b"{}").unwrap();
+        fs::write(d.path().join("lixo.note"), b"lixo").unwrap();
+        for f in ["../x.note", ".x.note.tmp", "cofre.json", "lixo.note", "nao-existe.note"] {
+            assert!(read(d.path(), &k, f).is_err(), "{f}");
+        }
+        assert!(d.path().join("lixo.note").exists());
     }
 }

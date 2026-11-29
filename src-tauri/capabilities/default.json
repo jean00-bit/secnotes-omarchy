@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability",
-  "windows": ["*"],
-  "permissions": ["core:default"]
+  "description": "Unlock, list and note windows: app commands (allowed by default), events, and the window calls the frameless note needs (close, drag, resize). No network-capable plugin.",
+  "windows": ["unlock", "lista", "note-*"],
+  "permissions": [
+    "core:event:default",
+    "core:window:default",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging"
+  ]
 }

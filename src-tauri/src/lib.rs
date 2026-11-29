@@ -1,3 +1,4 @@
+pub mod app;
 pub mod crypto;
 pub mod hypr;
 pub mod local;
@@ -6,16 +7,34 @@ pub mod sanitize;
 pub mod store;
 pub mod vault;
 
-use tauri::{WebviewUrl, WebviewWindowBuilder};
-
 pub fn run() {
+    let shared = app::Shared::init();
     tauri::Builder::default()
+        // Must be the first plugin registered.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| app::on_second_instance(app)))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(shared)
+        .invoke_handler(tauri::generate_handler![
+            app::estado_inicial,
+            app::escolher_pasta,
+            app::criar_cofre,
+            app::desbloquear,
+            app::listar,
+            app::ler_nota,
+            app::salvar_nota,
+            app::nova_nota,
+            app::abrir_nota,
+            app::excluir_nota,
+            app::abrir_lista,
+            app::bloquear,
+        ])
+        .on_window_event(app::on_window_event)
         .setup(|app| {
-            WebviewWindowBuilder::new(app, "unlock", WebviewUrl::App("unlock.html".into()))
-                .title("Notas Seguras")
-                .build()?;
+            app::init_data_dir(app.handle());
+            app::open_unlock(app.handle()).map_err(std::io::Error::other)?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("erro ao executar o aplicativo");
+        .build(tauri::generate_context!())
+        .expect("erro ao iniciar o aplicativo")
+        .run(app::on_run_event);
 }
