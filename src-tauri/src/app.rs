@@ -193,6 +193,25 @@ pub fn reopen_targets(abertas: &BTreeMap<String, Geometry>, files: &[(String, St
     files.iter().filter(|(f, _)| abertas.contains_key(&file_key(f))).cloned().collect()
 }
 
+/// Top-left for a note of `note_wh` beside the list `(x, y, w, h)`, on `monitor` `(x, y, w, h)`
+/// (layout coordinates). Right of the list if it fits, else left of it, else 40 px into the list.
+/// y is the list's y.
+pub fn beside_list(list: (i32, i32, i32, i32), note_wh: (i32, i32), monitor: (i32, i32, i32, i32)) -> (i32, i32) {
+    const GAP: i32 = 12;
+    let (lx, ly, lw, _) = list;
+    let (nw, _) = note_wh;
+    let (mx, _, mw, _) = monitor;
+    let right = lx + lw + GAP;
+    if right + nw <= mx + mw {
+        return (right, ly);
+    }
+    let left = lx - nw - GAP;
+    if left >= mx {
+        return (left, ly);
+    }
+    (lx + 40, ly)
+}
+
 fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -402,6 +421,7 @@ fn open_list(app: &AppHandle) -> Result<(), String> {
     builder(app, LIST_LABEL, "list.html")
         .title(LIST_TITLE)
         .inner_size(380.0, 560.0)
+        .decorations(false)
         .build()
         .map(|_| ())
         .map_err(|_| "Não foi possível abrir a lista".to_string())
@@ -436,8 +456,9 @@ fn open_note_window(app: &AppHandle, file: &str, id: &str) -> Result<(), String>
     Ok(())
 }
 
-/// Waits (up to 2 s) for Hyprland to report the new window, then restores the saved geometry,
-/// or records the current one if the note had none.
+/// Waits (up to 2 s) for Hyprland to report the new window, then restores the saved geometry.
+/// A note with no saved geometry goes beside the list window, or stays where Hyprland put it
+/// when the list cannot be found. Its geometry is then recorded.
 fn spawn_placement(app: AppHandle, file: String) {
     thread::spawn(move || {
         let title = note_title(&file);
@@ -452,25 +473,30 @@ fn spawn_placement(app: AppHandle, file: String) {
                     .into_iter()
                     .find(|(t, _, _)| *t == title);
                 if let Some((_, addr, current)) = found {
-                    let saved = {
-                        let mut s = st(&app);
-                        let still_open = s.key.is_some() && s.janelas.values().any(|f| *f == file);
-                        if !still_open {
-                            return;
-                        }
-                        match s.local.abertas.get(&key) {
-                            Some(g) => Some(g.clone()),
-                            None => {
-                                s.local.abertas.insert(key.clone(), current);
-                                None
-                            }
-                        }
+                    let open = || {
+                        let s = st(&app);
+                        s.key.is_some() && s.janelas.values().any(|f| *f == file)
                     };
-                    match saved {
+                    if !open() {
+                        return;
+                    }
+                    let saved = st(&app).local.abertas.get(&key).cloned();
+                    if let Some(g) = saved {
+                        let _ = hypr::place_window(&addr, &g);
+                        return;
+                    }
+                    // No hyprctl calls while the state lock is held.
+                    let target = beside_list_target((current.w, current.h));
+                    let geometry = match target {
                         Some(g) => {
                             let _ = hypr::place_window(&addr, &g);
+                            g
                         }
-                        None => persist_local(&app),
+                        None => current,
+                    };
+                    if open() {
+                        st(&app).local.abertas.insert(key.clone(), geometry);
+                        persist_local(&app);
                     }
                     return;
                 }
@@ -481,6 +507,24 @@ fn spawn_placement(app: AppHandle, file: String) {
             thread::sleep(PLACE_STEP);
         }
     });
+}
+
+/// Where a note of `note_wh` goes when it has no saved geometry: beside the list window, on the
+/// list's monitor and workspace. None if the list or its monitor is not visible to hyprctl, or
+/// the list sits in a special (hidden) workspace.
+fn beside_list_target(note_wh: (i32, i32)) -> Option<Geometry> {
+    let clients = hypr::hyprctl_json(&["clients"])?;
+    let monitors = hypr::hyprctl_json(&["monitors"])?;
+    let names = hypr::parse_monitor_names(&monitors);
+    let (_, _, list) = hypr::parse_clients(&clients, &names, LIST_TITLE)
+        .into_iter()
+        .find(|(t, _, _)| t == LIST_TITLE)?;
+    if list.workspace.starts_with("special:") {
+        return None;
+    }
+    let mon = *hypr::parse_monitor_rects(&monitors).get(&list.monitor)?;
+    let (x, y) = beside_list((list.x, list.y, list.w, list.h), note_wh, mon);
+    Some(Geometry { workspace: list.workspace, monitor: list.monitor, x, y, w: note_wh.0, h: note_wh.1 })
 }
 
 /// Reads `hyprctl clients` and saves changed geometry of open notes.
@@ -799,6 +843,8 @@ pub struct NotaResumo {
     preview: String,
     editada_em: i64,
     conflito: bool,
+    /// A note window for this file is open (the list shows it read-only).
+    aberta: bool,
 }
 
 #[derive(Serialize)]
@@ -821,11 +867,13 @@ pub async fn listar(app: AppHandle) -> Result<Lista, String> {
                 s.hashes = r.entries.iter().map(|e| (e.file.clone(), e.hash)).collect();
             }
         }
+        let abertas: HashSet<String> = st(&app).janelas.values().cloned().collect();
         Ok(Lista {
             notas: r
                 .entries
                 .into_iter()
                 .map(|e| NotaResumo {
+                    aberta: abertas.contains(&e.file),
                     preview: preview_text(&e.note.html, 120),
                     id: e.note.id,
                     file: e.file,
@@ -1207,6 +1255,33 @@ mod tests {
         let out = store::save(d.path(), &k, &mk("local"), Some(&file), expected).unwrap();
         assert!(matches!(out, SaveOutcome::Conflict { .. }), "{out:?}");
         assert_eq!(store::read(d.path(), &k, &file).unwrap().0.html, "remoto");
+    }
+
+    #[test]
+    fn beside_list_right() {
+        let mon = (0, 0, 1920, 1080);
+        assert_eq!(beside_list((100, 50, 380, 560), (300, 300), mon), (492, 50));
+    }
+
+    #[test]
+    fn beside_list_left_when_no_room() {
+        let mon = (0, 0, 1920, 1080);
+        // Right edge would be 1992 > 1920; left edge 1600 - 312 = 1288 fits.
+        assert_eq!(beside_list((1600, 50, 380, 560), (300, 300), mon), (1288, 50));
+    }
+
+    #[test]
+    fn beside_list_offset_when_neither() {
+        let mon = (0, 0, 500, 400);
+        assert_eq!(beside_list((100, 50, 380, 560), (300, 300), mon), (140, 50));
+    }
+
+    #[test]
+    fn beside_list_uses_monitor_origin() {
+        let mon = (1920, 0, 1920, 1080);
+        assert_eq!(beside_list((1920, 10, 380, 560), (300, 300), mon), (2312, 10));
+        // Right would end at 4212 > 3840; left 3520 - 312 = 3208 is still on this monitor.
+        assert_eq!(beside_list((3520, 10, 380, 560), (300, 300), mon), (3208, 10));
     }
 
     #[test]

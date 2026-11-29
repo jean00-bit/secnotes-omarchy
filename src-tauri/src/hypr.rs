@@ -20,6 +20,26 @@ pub fn parse_monitor_names(monitors_json: &str) -> HashMap<i64, String> {
     out
 }
 
+/// monitor name -> (x, y, w, h) in layout coordinates. Hyprland reports `width`/`height` in
+/// physical pixels, so they are divided by the monitor `scale` (1 if missing or invalid).
+pub fn parse_monitor_rects(monitors_json: &str) -> HashMap<String, (i32, i32, i32, i32)> {
+    let mut out = HashMap::new();
+    if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(monitors_json) {
+        for m in a {
+            let Some(name) = m["name"].as_str() else { continue };
+            let n = |k: &str| m[k].as_f64().map(|v| v.round() as i32);
+            let (Some(x), Some(y), Some(pw), Some(ph)) = (n("x"), n("y"), n("width"), n("height")) else {
+                continue;
+            };
+            let scale = m["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0);
+            let w = (pw as f64 / scale).round() as i32;
+            let h = (ph as f64 / scale).round() as i32;
+            out.insert(name.to_string(), (x, y, w, h));
+        }
+    }
+    out
+}
+
 /// (title, address, geometry) of clients whose title starts with `title_prefix`.
 pub fn parse_clients(
     clients_json: &str,
@@ -198,6 +218,20 @@ mod tests {
             Geometry { workspace: "special:minimized".into(), monitor: "eDP-1".into(), x: 222, y: 99, w: 874, h: 522 }
         );
         assert!(parse_clients("garbage", &names, NOTE_TITLE_PREFIX).is_empty());
+    }
+
+    #[test]
+    fn monitor_rects_are_layout_sized() {
+        let j = r#"[
+          {"id":0,"name":"eDP-1","x":0,"y":0,"width":2560,"height":1600,"scale":1.6},
+          {"id":1,"name":"HDMI-A-1","x":2560,"y":-120,"width":1920,"height":1080,"scale":1.0},
+          {"id":2,"name":"bad","x":0,"y":0,"width":10,"height":10}
+        ]"#;
+        let r = parse_monitor_rects(j);
+        assert_eq!(r.get("eDP-1"), Some(&(0, 0, 1600, 1000)));
+        assert_eq!(r.get("HDMI-A-1"), Some(&(2560, -120, 1920, 1080)));
+        assert_eq!(r.get("bad"), Some(&(0, 0, 10, 10)), "missing scale counts as 1");
+        assert!(parse_monitor_rects("nope").is_empty());
     }
 
     #[test]

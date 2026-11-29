@@ -5,6 +5,7 @@ pub mod local;
 pub mod note;
 pub mod sanitize;
 pub mod store;
+pub mod theme;
 pub mod vault;
 
 pub fn run() {
@@ -28,10 +29,12 @@ pub fn run() {
             app::fechar_pelo_x,
             app::abrir_lista,
             app::bloquear,
+            theme::tema,
         ])
         .on_window_event(app::on_window_event)
         .setup(|app| {
             app::init_data_dir(app.handle());
+            theme::spawn_watch(app.handle().clone());
             app::open_unlock(app.handle()).map_err(std::io::Error::other)?;
             Ok(())
         })
