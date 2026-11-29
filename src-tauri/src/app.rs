@@ -23,7 +23,7 @@ use tauri_plugin_dialog::DialogExt;
 use zeroize::Zeroize;
 
 pub const UNLOCK_LABEL: &str = "unlock";
-pub const UNLOCK_TITLE: &str = "notas-seguras-desbloquear";
+pub const UNLOCK_TITLE: &str = "Sec Notes — desbloquear";
 pub const LIST_LABEL: &str = "lista";
 pub const NOTE_LABEL_PREFIX: &str = "note-";
 
@@ -75,9 +75,20 @@ pub fn note_label(id: &str, file: &str) -> String {
     }
 }
 
-/// `notas-seguras-nota-<file key>`: unique per file, matched by the geometry poller.
+/// `Sec Notes · nota <short key>`, shown in Omarchy's bar. The short key is the first 8
+/// characters of the note id plus whatever follows the id in the file stem, so a Drive copy
+/// `<id> (1).note` still gets its own title (`… nota 01234567 (1)`). A stem that does not
+/// start with a 32-hex id is used whole.
 pub fn note_title(file: &str) -> String {
-    format!("{NOTE_TITLE_PREFIX}{}", file_key(file))
+    title_for_key(&file_key(file))
+}
+
+fn title_for_key(key: &str) -> String {
+    let short = match key.get(..32) {
+        Some(id) if id.bytes().all(|b| b.is_ascii_hexdigit()) => format!("{}{}", &key[..8], &key[32..]),
+        _ => key.to_string(),
+    };
+    format!("{NOTE_TITLE_PREFIX}{short}")
 }
 
 fn percent_encode(s: &str) -> String {
@@ -137,12 +148,18 @@ pub fn merge_geometries(
     clients: &[(String, String, Geometry)],
     open_keys: &HashSet<String>,
 ) -> bool {
+    // Titles are shortened, so map them back through the open keys. Two open notes whose ids
+    // share the first 8 characters would have the same title: their geometry is not tracked.
+    let mut by_title: HashMap<String, Option<&str>> = HashMap::new();
+    for key in open_keys {
+        by_title
+            .entry(title_for_key(key))
+            .and_modify(|k| *k = None)
+            .or_insert(Some(key.as_str()));
+    }
     let mut changed = false;
     for (title, _addr, g) in clients {
-        let Some(key) = title.strip_prefix(NOTE_TITLE_PREFIX) else { continue };
-        if !open_keys.contains(key) {
-            continue;
-        }
+        let Some(&Some(key)) = by_title.get(title.as_str()) else { continue };
         if geometry_changed(abertas.get(key), g) {
             abertas.insert(key.to_string(), g.clone());
             changed = true;
@@ -270,11 +287,12 @@ impl Shared {
     /// Loads `local.json` (an existing but unreadable file disables writes for this run)
     /// and prepares the per-run webview data directory.
     pub fn init() -> Shared {
+        local::migrate_old_config();
         let (local, local_writable) = match local::load_local_from(&local::local_path()) {
             Ok(s) => (s, true),
             Err(e) => {
                 eprintln!(
-                    "notas-seguras: local.json existe mas não pôde ser lido ({}); não será regravado nesta execução",
+                    "sec-notes: local.json existe mas não pôde ser lido ({}); não será regravado nesta execução",
                     e.kind()
                 );
                 (LocalState::default(), false)
@@ -310,10 +328,10 @@ fn data_base_dir() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("notas-seguras")
+        .join("sec-notes")
 }
 
-/// `$XDG_RUNTIME_DIR/notas-seguras/<pid>` (tmpfs). Also removes directories left by runs
+/// `$XDG_RUNTIME_DIR/sec-notes/<pid>` (tmpfs). Also removes directories left by runs
 /// that were killed (their pid no longer exists).
 fn prepare_data_dir() -> PathBuf {
     let base = data_base_dir();
@@ -327,7 +345,7 @@ fn prepare_data_dir() -> PathBuf {
     }
     let dir = base.join(std::process::id().to_string());
     if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir) {
-        eprintln!("notas-seguras: não foi possível criar o diretório temporário do webview ({})", e.kind());
+        eprintln!("sec-notes: não foi possível criar o diretório temporário do webview ({})", e.kind());
     }
     dir
 }
@@ -343,7 +361,7 @@ fn persist_local(app: &AppHandle) {
         LocalState { pasta: s.local.pasta.clone(), abertas: s.local.abertas.clone() }
     };
     if let Err(e) = local::save_local(&snap) {
-        eprintln!("notas-seguras: não foi possível gravar local.json ({})", e.kind());
+        eprintln!("sec-notes: não foi possível gravar local.json ({})", e.kind());
     }
 }
 
@@ -621,7 +639,7 @@ fn post_unlock(app: &AppHandle, dir: PathBuf, key: SecretKey) -> Result<(), Stri
     }) {
         Ok(w) => Some(w),
         Err(_) => {
-            eprintln!("notas-seguras: não foi possível observar a pasta");
+            eprintln!("sec-notes: não foi possível observar a pasta");
             None
         }
     };
@@ -751,7 +769,7 @@ pub fn do_lock(app: &AppHandle) {
     drop(watcher);
     drop(key); // zeroized when in-flight commands release their Arc clones
     if !unlock_ok {
-        eprintln!("notas-seguras: não foi possível abrir a tela de senha; saindo");
+        eprintln!("sec-notes: não foi possível abrir a tela de senha; saindo");
         app.exit(0);
     }
 }
@@ -1184,9 +1202,13 @@ mod tests {
 
     #[test]
     fn note_title_has_prefix_and_is_unique_per_file() {
-        assert_eq!(note_title(&format!("{ID}.note")), format!("{NOTE_TITLE_PREFIX}{ID}"));
+        assert_eq!(note_title(&format!("{ID}.note")), "Sec Notes · nota 01234567");
+        assert_eq!(note_title(&format!("{ID} (1).note")), "Sec Notes · nota 01234567 (1)");
         assert_ne!(note_title(&format!("{ID}.note")), note_title(&format!("{ID} (1).note")));
-        assert!(note_title("x (1).note").starts_with(NOTE_TITLE_PREFIX));
+        assert_eq!(note_title("x (1).note"), format!("{NOTE_TITLE_PREFIX}x (1)"));
+        // The list title is matched exactly and is not a note title.
+        assert!(!LIST_TITLE.starts_with(NOTE_TITLE_PREFIX));
+        assert!(!UNLOCK_TITLE.starts_with(NOTE_TITLE_PREFIX) && UNLOCK_TITLE != LIST_TITLE);
     }
 
     #[test]
@@ -1322,6 +1344,26 @@ mod tests {
         assert!(!a.contains_key("z"));
         assert_eq!(a.len(), 3);
         assert!(!merge_geometries(&mut a, &clients, &open));
+    }
+
+    #[test]
+    fn merge_geometries_maps_short_titles_and_skips_ambiguous_ones() {
+        let other = "01234567ffffffffffffffffffffffff"; // same first 8 chars as ID
+        let copy = format!("{ID} (1)");
+        let mut a = BTreeMap::new();
+        let open = HashSet::from([ID.to_string(), copy.clone()]);
+        let clients = vec![
+            (note_title(&format!("{ID}.note")), "0x1".into(), g("1", 5)),
+            (note_title(&format!("{copy}.note")), "0x2".into(), g("2", 6)),
+        ];
+        assert!(merge_geometries(&mut a, &clients, &open));
+        assert_eq!(a[ID], g("1", 5));
+        assert_eq!(a[&copy], g("2", 6));
+        // A second open note with the same short title: neither is updated from that title.
+        let open = HashSet::from([ID.to_string(), other.to_string()]);
+        let mut b = BTreeMap::new();
+        assert!(!merge_geometries(&mut b, &clients[..1], &open));
+        assert!(b.is_empty());
     }
 
     #[test]

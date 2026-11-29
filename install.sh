@@ -1,136 +1,139 @@
 #!/usr/bin/env bash
-# Instala o Notas Seguras no Omarchy: binário, atalho no launcher e regra/atalho no Hyprland.
+# Instala ou atualiza o Sec Notes no Omarchy: binário, ícones, atalho no launcher e o bloco
+# de regras/atalho no bindings.lua do Hyprland. Pode rodar quantas vezes quiser.
 #
-#   ./install.sh                  compila, instala e atualiza o bloco no bindings.lua
-#   ./install.sh --only-bindings  só atualiza o bloco (sem compilar e sem hyprctl reload)
+#   ./install.sh                  compila e instala
+#   ./install.sh --sem-compilar   instala o binário já compilado (target/release/sec-notes)
+#   ./install.sh --only-bindings  só atualiza o bloco no bindings.lua (sem hyprctl reload)
 #
-# NS_BINDINGS=/outro/arquivo.lua troca o arquivo de atalhos (útil para testar).
+# Também remove a instalação antiga com o nome "notas-seguras".
+# Para testes: NS_PREFIX (padrão ~/.local) e NS_BINDINGS (padrão ~/.config/hypr/bindings.lua);
+# com NS_BINDINGS definido, o hyprctl não é chamado.
 set -euo pipefail
 
 cd "$(dirname "$0")"
+. packaging/comum.sh
 
-BIN_DIR="$HOME/.local/bin"
-APP_DIR="$HOME/.local/share/applications"
-BINDINGS="${NS_BINDINGS:-$HOME/.config/hypr/bindings.lua}"
-BEGIN="-- notas-seguras: begin"
-END="-- notas-seguras: end"
-
-# The Wayland class is the binary name (GTK prgname), not the bundle id.
+# The Wayland class is the binary name (GTK prgname from argv[0]), not the bundle id.
 # float = true (not the floating-window tag): Omarchy's tag also forces 875x600,
 # which would override the 300x300 notes and the 380x560 list.
 # The GTK folder picker opens at about 1230x950, taller than a 768 px screen, which hides
 # its "Abrir" button; give it a size that fits and centre it.
 BLOCK="$(cat <<'LUA'
--- notas-seguras: begin
-o.window("^(notas-seguras)$", { float = true })
-o.window({ class = "^(notas-seguras)$", title = "^(Escolha a pasta das notas)$" }, { center = true, size = { 800, 560 } })
-o.bind("SUPER + N", "Notas Seguras", { launch = "notas-seguras" })
--- notas-seguras: end
+-- sec-notes: begin
+o.window("^(sec-notes)$", { float = true })
+o.window({ class = "^(sec-notes)$", title = "^(Escolha a pasta das notas)$" }, { center = true, size = { 800, 560 } })
+o.bind("SUPER + N", "Sec Notes", { launch = "sec-notes" })
+-- sec-notes: end
 LUA
 )"
+export BLOCK
 
-# Markers are compared with trailing spaces/tabs/CR removed.
-AWK_TRIM='function t(s) { sub(/[ \t\r]+$/, "", s); return s }'
-
-# Prints "none" (no markers), "ok" (exactly one begin followed by exactly one end) or
-# a pt-BR description of the problem.
-marker_state() {
-  awk -v b="$BEGIN" -v e="$END" "$AWK_TRIM"'
-    t($0) == b { nb++; lb = NR }
-    t($0) == e { ne++; le = NR }
-    END {
-      if (nb == 0 && ne == 0) print "none"
-      else if (nb != 1 || ne != 1) printf "%d linha(s) \"%s\" e %d linha(s) \"%s\" (esperado: uma de cada)\n", nb, b, ne, e
-      else if (le < lb) print "a linha de fim vem antes da linha de início"
-      else print "ok"
-    }' "$1"
-}
-
-# Writes $1 with the block between the markers (inclusive) replaced by $BLOCK, or with
-# $BLOCK appended when there are no markers. "remove" as $3 drops the block instead.
-# Refuses (returns 1, writes nothing useful) when the markers are not one well-ordered pair.
-render_bindings() {
-  local src="$1" out="$2" mode="${3:-replace}" state
-  state="$(marker_state "$src")"
-  if [ "$state" = "none" ]; then
-    if [ "$mode" = "remove" ]; then cat "$src" > "$out"; else { cat "$src"; printf '\n%s\n' "$BLOCK"; } > "$out"; fi
-    return 0
-  fi
-  if [ "$state" != "ok" ]; then
-    echo "Erro: marcadores do notas-seguras inválidos em $src: $state." >&2
-    echo "Corrija o arquivo à mão (deixe um único bloco \"$BEGIN\" ... \"$END\", ou nenhum). Nada foi alterado." >&2
-    return 1
-  fi
-  BLOCK="$BLOCK" awk -v b="$BEGIN" -v e="$END" -v mode="$mode" "$AWK_TRIM"'
-    !skip && t($0) == b { if (mode != "remove") print ENVIRON["BLOCK"]; skip = 1; next }
-    skip && t($0) == e { skip = 0; next }
-    !skip { print }
-    END { if (skip) exit 1 }   # begin without end: never truncate the file
-  ' "$src" > "$out"
-}
-
-# Applies render_bindings to $BINDINGS atomically-ish: the file is only rewritten (after a
-# backup) when the new content is complete and different.
+# Writes the bindings file with the old notas-seguras block gone and the sec-notes block in
+# place (where the old block was, or appended). Prints a status line; fails, changing
+# nothing, if the markers are broken.
 update_bindings() {
-  local mode="${1:-replace}" tmp
-  tmp="$(mktemp "$BINDINGS.XXXXXX")"
-  if ! render_bindings "$BINDINGS" "$tmp" "$mode"; then
-    rm -f "$tmp"
-    return 1
-  fi
-  if cmp -s "$tmp" "$BINDINGS"; then
-    echo "==> Bloco do notas-seguras em $BINDINGS já está atualizado"
+  local new old_state new_state
+  check_markers "$BINDINGS" || return 1
+  old_state="$(marker_state "$BINDINGS" "$OLD_BEGIN" "$OLD_END")"
+  new_state="$(marker_state "$BINDINGS" "$BEGIN" "$END")"
+  tmp_near new "$BINDINGS"
+  if [ "$new_state" = "ok" ]; then
+    block_filter "$OLD_BEGIN" "$OLD_END" remove < "$BINDINGS" | block_filter "$BEGIN" "$END" replace > "$new"
+  elif [ "$old_state" = "ok" ]; then
+    block_filter "$OLD_BEGIN" "$OLD_END" replace < "$BINDINGS" > "$new"
   else
-    echo "==> Gravando o bloco do notas-seguras em $BINDINGS"
-    cp "$BINDINGS" "$BINDINGS.bak.$(date +%s)"
-    cat "$tmp" > "$BINDINGS"
+    { cat -- "$BINDINGS"; printf '\n%s\n' "$BLOCK"; } > "$new"
   fi
-  rm -f "$tmp"
+  remove_old_backups
+  if write_bindings "$new"; then
+    say "==> Atalho Super+N e regras gravados em $BINDINGS (cópia anterior: $(basename "$BACKUP"))"
+  else
+    say "==> Atalho Super+N e regras já estavam em $BINDINGS"
+  fi
 }
 
-if [ "${1:-}" = "--only-bindings" ]; then
-  [ -f "$BINDINGS" ] || { echo "Erro: $BINDINGS não existe." >&2; exit 1; }
+# Removes the sec-notes block (after a config error reported by Hyprland).
+remove_block() {
+  local new
+  tmp_near new "$BINDINGS"
+  block_filter "$BEGIN" "$END" remove < "$BINDINGS" > "$new" && cat -- "$new" > "$BINDINGS"
+}
+
+install_icons() {
+  local n dir tmp
+  command -v magick >/dev/null || { say "Aviso: magick (ImageMagick) não encontrado; ícones não instalados." >&2; return 0; }
+  for n in $ICON_SIZES; do
+    dir="$ICON_DIR/${n}x${n}/apps"
+    mkdir -p "$dir"
+    tmp_near tmp "$dir/.$NAME"
+    magick packaging/icon.png -resize "${n}x${n}" -strip "png:$tmp"
+    chmod 0644 "$tmp"
+    mv -f -- "$tmp" "$dir/$NAME.png"
+  done
+}
+
+mode="${1:-}"
+case "$mode" in
+  "" | --sem-compilar | --only-bindings) ;;
+  *) err "opção desconhecida: $mode"; exit 2 ;;
+esac
+
+if [ "$mode" = "--only-bindings" ]; then
+  [ -f "$BINDINGS" ] || { err "$BINDINGS não existe."; exit 1; }
   update_bindings
   exit 0
 fi
 
-echo "==> Compilando (cargo tauri build --no-bundle)"
-cargo tauri build --no-bundle
+# Check the markers before touching anything, so a broken file stops the whole install.
+if [ -f "$BINDINGS" ]; then check_markers "$BINDINGS" || exit 1; fi
 
-echo "==> Instalando o binário em $BIN_DIR"
+if [ "$mode" != "--sem-compilar" ]; then
+  say "==> Compilando (cargo tauri build --no-bundle; leva alguns minutos)"
+  if ! log="$(cargo tauri build --no-bundle 2>&1)"; then
+    printf '%s\n' "$log" | tail -n 40 >&2
+    err "a compilação falhou; nada foi instalado."
+    exit 1
+  fi
+fi
+[ -x target/release/sec-notes ] || { err "target/release/sec-notes não existe; rode sem --sem-compilar."; exit 1; }
+
+old="$(remove_files "$OLD_NAME")"
+[ "$old" -eq 0 ] || say "==> Instalação antiga (notas-seguras) removida: $old arquivo(s)"
+
+say "==> Instalando o programa em $BIN_DIR/$NAME"
 mkdir -p "$BIN_DIR"
 # Copy to a temporary name and rename over the old binary, so a running instance keeps its
 # (old) file and nothing ever sees a half-written binary.
-tmp_bin="$(mktemp "$BIN_DIR/.notas-seguras.XXXXXX")"
-install -m 0755 target/release/notas-seguras "$tmp_bin"
-mv -f "$tmp_bin" "$BIN_DIR/notas-seguras"
+tmp_near tmp_bin "$BIN_DIR/.$NAME"
+install -m 0755 target/release/sec-notes "$tmp_bin"
+mv -f -- "$tmp_bin" "$BIN_DIR/$NAME"
 
-echo "==> Instalando o atalho em $APP_DIR"
+say "==> Instalando o ícone e o atalho do launcher"
+install_icons
 mkdir -p "$APP_DIR"
-install -m 0644 packaging/notas-seguras.desktop "$APP_DIR/notas-seguras.desktop"
-command -v update-desktop-database >/dev/null && update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+install -m 0644 packaging/sec-notes.desktop "$APP_DIR/$NAME.desktop"
+refresh_caches
 
 if [ ! -f "$BINDINGS" ]; then
-  echo "Aviso: $BINDINGS não existe; pulei a regra e o atalho do Hyprland." >&2
+  say "Aviso: $BINDINGS não existe; pulei a regra e o atalho do Hyprland." >&2
   exit 0
 fi
-
 update_bindings
 
-if command -v hyprctl >/dev/null && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
-  echo "==> hyprctl reload"
-  hyprctl reload >/dev/null
-  sleep 1
-  erros="$(hyprctl configerrors)"
-  if [ -n "$(printf '%s' "$erros" | tr -d '[:space:]')" ]; then
-    echo "Erro: o Hyprland reportou problemas na configuração:" >&2
+if hypr_live; then
+  erros="$(hypr_reload)"
+  if [ -n "$erros" ]; then
+    err "o Hyprland reportou problemas na configuração:"
     printf '%s\n' "$erros" >&2
-    echo "Removendo o bloco do notas-seguras de $BINDINGS" >&2
-    update_bindings remove || true
+    say "Removendo o bloco do sec-notes de $BINDINGS" >&2
+    remove_block || true
     hyprctl reload >/dev/null
     exit 1
   fi
-  echo "    sem erros de configuração"
+  say "==> Hyprland recarregado, sem erros de configuração"
+elif [ -n "${NS_BINDINGS:-}" ]; then
+  say "    (NS_BINDINGS definido: hyprctl reload não foi chamado)"
 fi
 
-echo "Pronto. Abra com Super+N ou pelo launcher (Notas Seguras)."
+say "Pronto. Abra o Sec Notes com Super+N ou pelo launcher."

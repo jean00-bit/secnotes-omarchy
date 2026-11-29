@@ -23,12 +23,55 @@ pub struct LocalState {
     pub abertas: BTreeMap<String, Geometry>,
 }
 
-pub fn local_path() -> PathBuf {
-    let base = match std::env::var_os("XDG_CONFIG_HOME") {
+/// Config directory name. Versions before the rename to "Sec Notes" used `OLD_DIR_NAME`.
+const DIR_NAME: &str = "sec-notes";
+const OLD_DIR_NAME: &str = "notas-seguras";
+const FILE_NAME: &str = "local.json";
+
+fn config_base() -> PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
         _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"),
-    };
-    base.join("notas-seguras").join("local.json")
+    }
+}
+
+pub fn local_path() -> PathBuf {
+    config_base().join(DIR_NAME).join(FILE_NAME)
+}
+
+/// One-time move of `~/.config/notas-seguras` to `~/.config/sec-notes`. On failure it logs
+/// the error kind and carries on: the app then starts with no saved folder.
+pub fn migrate_old_config() {
+    let base = config_base();
+    match migrate_config(&base.join(OLD_DIR_NAME), &base.join(DIR_NAME)) {
+        Ok(true) => eprintln!("sec-notes: configuração movida de ~/.config/{OLD_DIR_NAME} para ~/.config/{DIR_NAME}"),
+        Ok(false) => {}
+        Err(e) => eprintln!("sec-notes: não foi possível mover a configuração antiga ({})", e.kind()),
+    }
+}
+
+/// Moves the old config to `new_dir` when `new_dir/local.json` is missing and
+/// `old_dir/local.json` exists. The whole directory is renamed when `new_dir` does not exist
+/// yet; otherwise only `local.json` is moved (renamed, or copied and then removed if the
+/// rename fails) and `old_dir` is removed only if that left it empty. The file content is
+/// never changed. True if something was moved.
+pub(crate) fn migrate_config(old_dir: &Path, new_dir: &Path) -> io::Result<bool> {
+    let new_file = new_dir.join(FILE_NAME);
+    let old_file = old_dir.join(FILE_NAME);
+    if fs::symlink_metadata(&new_file).is_ok() || !old_file.is_file() {
+        return Ok(false);
+    }
+    if fs::symlink_metadata(new_dir).is_err() && fs::rename(old_dir, new_dir).is_ok() {
+        return Ok(true);
+    }
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(new_dir)?;
+    if fs::rename(&old_file, &new_file).is_err() {
+        let bytes = fs::read(&old_file)?;
+        crate::vault::write_atomic(new_dir, FILE_NAME, &bytes)?;
+        fs::remove_file(&old_file)?;
+    }
+    let _ = fs::remove_dir(old_dir); // only succeeds when empty
+    Ok(true)
 }
 
 /// Missing or corrupt file -> default (corrupt is kept as `.bad`). Any other read error
@@ -36,7 +79,7 @@ pub fn local_path() -> PathBuf {
 /// must not overwrite an unreadable file should use `load_local_from` and check the error.
 pub fn load_local() -> LocalState {
     load_local_from(&local_path()).unwrap_or_else(|e| {
-        eprintln!("notas-seguras: não foi possível ler local.json: {}", e.kind());
+        eprintln!("sec-notes: não foi possível ler local.json: {}", e.kind());
         LocalState::default()
     })
 }
@@ -97,6 +140,63 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(fs::metadata(p.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    const OLD_JSON: &[u8] = b"{\n  \"pasta\": \"/mnt/drive/notas\",\n  \"abertas\": {}\n}";
+
+    fn old_config(base: &Path) -> PathBuf {
+        let old = base.join("notas-seguras");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("local.json"), OLD_JSON).unwrap();
+        fs::write(old.join("local.json.bad"), b"x").unwrap();
+        old
+    }
+
+    #[test]
+    fn migrate_renames_old_dir_when_new_is_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let old = old_config(d.path());
+        let new = d.path().join("sec-notes");
+        assert!(migrate_config(&old, &new).unwrap());
+        assert!(!old.exists());
+        assert_eq!(fs::read(new.join("local.json")).unwrap(), OLD_JSON);
+        assert_eq!(fs::read(new.join("local.json.bad")).unwrap(), b"x");
+        assert_eq!(load_local_from(&new.join("local.json")).unwrap().pasta, Some(PathBuf::from("/mnt/drive/notas")));
+        // Second run: nothing to do.
+        assert!(!migrate_config(&old, &new).unwrap());
+    }
+
+    #[test]
+    fn migrate_moves_only_local_json_into_existing_new_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let old = old_config(d.path());
+        let new = d.path().join("sec-notes");
+        fs::create_dir(&new).unwrap();
+        assert!(migrate_config(&old, &new).unwrap());
+        assert_eq!(fs::read(new.join("local.json")).unwrap(), OLD_JSON);
+        assert!(!old.join("local.json").exists());
+        // The old dir still holds local.json.bad, so it is kept.
+        assert_eq!(fs::read(old.join("local.json.bad")).unwrap(), b"x");
+    }
+
+    #[test]
+    fn migrate_never_overwrites_new_local_json() {
+        let d = tempfile::tempdir().unwrap();
+        let old = old_config(d.path());
+        let new = d.path().join("sec-notes");
+        fs::create_dir(&new).unwrap();
+        fs::write(new.join("local.json"), b"{}").unwrap();
+        assert!(!migrate_config(&old, &new).unwrap());
+        assert_eq!(fs::read(new.join("local.json")).unwrap(), b"{}");
+        assert_eq!(fs::read(old.join("local.json")).unwrap(), OLD_JSON);
+    }
+
+    #[test]
+    fn migrate_without_old_config_does_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let new = d.path().join("sec-notes");
+        assert!(!migrate_config(&d.path().join("notas-seguras"), &new).unwrap());
+        assert!(!new.exists());
     }
 
     #[test]

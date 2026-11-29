@@ -1,4 +1,4 @@
-# Notas Seguras
+# Sec Notes
 
 Notas adesivas (post-its) para o Omarchy, com o texto criptografado no disco.
 Cada nota é uma janela flutuante, com 4 cores (verde, amarelo, vermelho e azul)
@@ -14,27 +14,48 @@ e formatação simples: negrito, itálico, sublinhado, riscado e lista.
 > **Se você esquecer a senha, as notas não têm recuperação.** Não existe senha
 > mestra nem "esqueci minha senha".
 
-## Instalar
+## Instalar / Atualizar / Desinstalar
 
-Precisa de Rust e do `cargo tauri` (`cargo install tauri-cli`).
+Precisa de Rust, do `cargo tauri` (`cargo install tauri-cli`) e do ImageMagick
+(`magick`, para os ícones).
+
+**Instalar ou atualizar** (o mesmo comando; pode rodar quantas vezes quiser):
 
 ```bash
 ./install.sh
 ```
 
-O script:
+Ele compila o programa e instala:
 
-1. compila o programa (`cargo tauri build --no-bundle`);
-2. copia o binário para `~/.local/bin/notas-seguras`;
-3. instala o atalho `~/.local/share/applications/notas-seguras.desktop`
-   (aparece no launcher como "Notas Seguras");
-4. acrescenta ao `~/.config/hypr/bindings.lua`, entre as linhas
-   `-- notas-seguras: begin` e `-- notas-seguras: end`, a regra que faz as
-   janelas flutuarem e o atalho **Super+N**;
-5. roda `hyprctl reload` e confere `hyprctl configerrors`. Se houver erro, ele
-   tira o bloco de novo.
+- o comando `~/.local/bin/sec-notes`;
+- o atalho do launcher `~/.local/share/applications/sec-notes.desktop`
+  (aparece como "Sec Notes") e o ícone em
+  `~/.local/share/icons/hicolor/<tamanho>/apps/sec-notes.png`;
+- no `~/.config/hypr/bindings.lua`, entre as linhas `-- sec-notes: begin` e
+  `-- sec-notes: end`, a regra que faz as janelas flutuarem e o atalho
+  **Super+N**. Antes de mudar o arquivo, ele guarda uma cópia em
+  `bindings.lua.bak.sec-notes` (sempre a mesma, sobrescrita). Depois roda
+  `hyprctl reload` e confere `hyprctl configerrors`; se houver erro, tira o
+  bloco de novo.
 
-Para desinstalar: apague o binário, o `.desktop` e o bloco entre os marcadores.
+Se você tinha a versão antiga ("Notas Seguras"), o `install.sh` remove o
+comando, o atalho, os ícones e o bloco `-- notas-seguras` antigos, e apaga os
+backups `bindings.lua.bak.<número>` que ele mesmo tinha criado. Na primeira
+vez que abrir, o programa move `~/.config/notas-seguras` para
+`~/.config/sec-notes`. Feche a versão antiga antes de abrir a nova.
+
+Opções: `./install.sh --sem-compilar` usa o binário já compilado e
+`./install.sh --only-bindings` só atualiza o bloco no `bindings.lua`.
+
+**Desinstalar:**
+
+```bash
+./uninstall.sh          # tira o programa, o atalho, os ícones e o bloco do Hyprland
+./uninstall.sh --tudo   # também apaga ~/.config/sec-notes/local.json
+```
+
+Nenhum dos dois apaga as notas nem o cofre: no fim ele mostra onde está a
+pasta das notas.
 
 ## Uso
 
@@ -58,8 +79,8 @@ Para desinstalar: apague o binário, o `.desktop` e o bloco entre os marcadores.
 | O quê | Onde |
 |---|---|
 | Notas (criptografadas) | a pasta que você escolheu: `cofre.json` + `*.note` |
-| Pasta escolhida, notas abertas e suas posições | `~/.config/notas-seguras/local.json` (sem texto de nota) |
-| Dados temporários do navegador interno | `$XDG_RUNTIME_DIR/notas-seguras/` (na memória; apagado ao sair) |
+| Pasta escolhida, notas abertas e suas posições | `~/.config/sec-notes/local.json` (sem texto de nota) |
+| Dados temporários do navegador interno | `$XDG_RUNTIME_DIR/sec-notes/` (na memória; apagado ao sair) |
 
 O `cofre.json` guarda a chave das notas cifrada pela sua senha. Sem ele, as
 notas não abrem: faça backup da pasta inteira.

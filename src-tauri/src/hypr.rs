@@ -4,8 +4,11 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
-pub const NOTE_TITLE_PREFIX: &str = "notas-seguras-nota-";
-pub const LIST_TITLE: &str = "notas-seguras-lista";
+/// Window titles show in Omarchy's bar, so they are readable, but they are also how the
+/// pollers find our windows in `hyprctl clients`: the list is matched exactly, notes by this
+/// prefix (which the list title is not long enough to match).
+pub const NOTE_TITLE_PREFIX: &str = "Sec Notes · nota ";
+pub const LIST_TITLE: &str = "Sec Notes";
 
 /// monitor id -> name, from `hyprctl -j monitors`.
 pub fn parse_monitor_names(monitors_json: &str) -> HashMap<i64, String> {
@@ -206,15 +209,15 @@ mod tests {
     #[test]
     fn parse_clients_extracts_geometry() {
         let clients = r#"[
-          {"address":"0x55fff0a6cc10","at":[222,99],"size":[874,522],"workspace":{"id":-98,"name":"special:minimized"},"floating":true,"monitor":0,"class":"x","title":"notas-seguras-nota-abc"},
+          {"address":"0x55fff0a6cc10","at":[222,99],"size":[874,522],"workspace":{"id":-98,"name":"special:minimized"},"floating":true,"monitor":0,"class":"x","title":"Sec Notes · nota abc"},
           {"address":"0x1","at":[0,0],"size":[10,10],"workspace":{"id":1,"name":"1"},"monitor":1,"class":"y","title":"Other"},
-          {"address":"0x2","at":[5,6],"size":[7,8],"workspace":{"id":2,"name":"2"},"monitor":1,"class":"z","title":"notas-seguras-lista"}
+          {"address":"0x2","at":[5,6],"size":[7,8],"workspace":{"id":2,"name":"2"},"monitor":1,"class":"z","title":"Sec Notes"}
         ]"#;
         let names = parse_monitor_names(MONITORS);
         assert_eq!(names.get(&1).map(String::as_str), Some("HDMI-A-1"));
         let r = parse_clients(clients, &names, NOTE_TITLE_PREFIX);
         assert_eq!(r.len(), 1);
-        assert_eq!(r[0].0, "notas-seguras-nota-abc");
+        assert_eq!(r[0].0, "Sec Notes · nota abc");
         assert_eq!(r[0].1, "0x55fff0a6cc10");
         assert_eq!(
             r[0].2,

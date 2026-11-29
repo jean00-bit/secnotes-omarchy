@@ -44,8 +44,8 @@
   }
 
   aplicar(PADRAO);
-  // Read once the page has loaded. The unlock page's blank-window report is unresolved; see
-  // the task 2 fix reports for what was and was not tested.
+  // The real theme is requested only after the page has loaded; until then the fallback
+  // above is applied, so the window never renders without colors.
   window.addEventListener('load', () => invoke('tema').then(aplicar, () => {}));
   listen('tema-mudou', (ev) => aplicar(ev.payload));
   janela.onFocusChanged(({ payload }) => marcarFoco(payload)).catch(() => {});

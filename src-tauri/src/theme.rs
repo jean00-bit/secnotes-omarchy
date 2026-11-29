@@ -186,7 +186,7 @@ accent = 5
     #[test]
     fn missing_file_keeps_last_theme() {
         let last = parse_tema(OMARCHY);
-        let missing = std::env::temp_dir().join("notas-seguras-no-such-colors.toml");
+        let missing = std::env::temp_dir().join("sec-notes-no-such-colors.toml");
         let _ = std::fs::remove_file(&missing);
         assert_eq!(read_tema_from(&missing), None);
         assert_eq!(
