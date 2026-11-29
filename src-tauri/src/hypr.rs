@@ -1,0 +1,211 @@
+//! Hyprland integration via `hyprctl` (args only, never a shell string).
+use crate::local::Geometry;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::process::Command;
+
+pub const NOTE_TITLE_PREFIX: &str = "notas-seguras-nota-";
+pub const LIST_TITLE: &str = "notas-seguras-lista";
+
+/// monitor id -> name, from `hyprctl -j monitors`.
+pub fn parse_monitor_names(monitors_json: &str) -> HashMap<i64, String> {
+    let mut out = HashMap::new();
+    if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(monitors_json) {
+        for m in a {
+            if let (Some(id), Some(name)) = (m["id"].as_i64(), m["name"].as_str()) {
+                out.insert(id, name.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// (title, address, geometry) of clients whose title starts with `title_prefix`.
+pub fn parse_clients(
+    clients_json: &str,
+    monitor_names: &HashMap<i64, String>,
+    title_prefix: &str,
+) -> Vec<(String, String, Geometry)> {
+    let Ok(Value::Array(a)) = serde_json::from_str::<Value>(clients_json) else {
+        return vec![];
+    };
+    a.iter()
+        .filter_map(|c| {
+            let title = c["title"].as_str()?;
+            if !title.starts_with(title_prefix) {
+                return None;
+            }
+            let address = c["address"].as_str()?;
+            let n = |v: &Value, i: usize| v.get(i)?.as_i64().and_then(|x| i32::try_from(x).ok());
+            let g = Geometry {
+                workspace: c["workspace"]["name"].as_str()?.to_string(),
+                monitor: c["monitor"]
+                    .as_i64()
+                    .and_then(|id| monitor_names.get(&id).cloned())
+                    .unwrap_or_default(),
+                x: n(&c["at"], 0)?,
+                y: n(&c["at"], 1)?,
+                w: n(&c["size"], 0)?,
+                h: n(&c["size"], 1)?,
+            };
+            Some((title.to_string(), address.to_string(), g))
+        })
+        .collect()
+}
+
+/// Same rule as omarchy-hyprland-session-locked.
+pub fn parse_locked(monitors_json: &str) -> Option<bool> {
+    let Ok(Value::Array(a)) = serde_json::from_str::<Value>(monitors_json) else {
+        return None;
+    };
+    let has = |m: &Value, s: &str| {
+        m["solitaryBlockedBy"]
+            .as_array()
+            .is_some_and(|b| b.iter().any(|x| x.as_str() == Some(s)))
+    };
+    if a.iter().any(|m| has(m, "LOCK")) {
+        Some(true)
+    } else if a.iter().any(|m| !has(m, "WORKSPACE")) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn valid_address(a: &str) -> bool {
+    a.strip_prefix("0x")
+        .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+pub(crate) fn valid_workspace(w: &str) -> bool {
+    !w.is_empty() && !w.chars().any(|c| c == '"' || c == '\\' || c.is_control())
+}
+
+pub(crate) fn lua_workspace_cmd(a: &str, ws: &str) -> String {
+    format!(r#"hl.dsp.window.move({{ window = "address:{a}", workspace = "{ws}", follow = false }})"#)
+}
+pub(crate) fn lua_move_cmd(a: &str, x: i32, y: i32) -> String {
+    format!(r#"hl.dsp.window.move({{ window = "address:{a}", x = {x}, y = {y} }})"#)
+}
+pub(crate) fn lua_resize_cmd(a: &str, w: i32, h: i32) -> String {
+    format!(r#"hl.dsp.window.resize({{ window = "address:{a}", x = {w}, y = {h} }})"#)
+}
+pub(crate) fn lua_focus_cmd(a: &str) -> String {
+    format!(r#"hl.dsp.focus({{ window = "address:{a}" }})"#)
+}
+pub(crate) fn classic_workspace_cmd(a: &str, ws: &str) -> String {
+    format!("movetoworkspacesilent {ws},address:{a}")
+}
+pub(crate) fn classic_move_cmd(a: &str, x: i32, y: i32) -> String {
+    format!("movewindowpixel exact {x} {y},address:{a}")
+}
+pub(crate) fn classic_resize_cmd(a: &str, w: i32, h: i32) -> String {
+    format!("resizewindowpixel exact {w} {h},address:{a}")
+}
+pub(crate) fn classic_focus_cmd(a: &str) -> String {
+    format!("focuswindow address:{a}")
+}
+
+fn dispatch_ok(arg: &str) -> bool {
+    Command::new("hyprctl")
+        .args(["dispatch", arg])
+        .output()
+        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("error"))
+        .unwrap_or(false)
+}
+
+/// Lua dispatcher first, classic one if it fails.
+fn dispatch(lua: &str, classic: &str) {
+    if !dispatch_ok(lua) {
+        let _ = dispatch_ok(classic);
+    }
+}
+
+pub fn place_window(address: &str, g: &Geometry) {
+    if !valid_address(address) || !valid_workspace(&g.workspace) {
+        return;
+    }
+    dispatch(&lua_workspace_cmd(address, &g.workspace), &classic_workspace_cmd(address, &g.workspace));
+    dispatch(&lua_move_cmd(address, g.x, g.y), &classic_move_cmd(address, g.x, g.y));
+    dispatch(&lua_resize_cmd(address, g.w, g.h), &classic_resize_cmd(address, g.w, g.h));
+}
+
+pub fn focus_window(address: &str) {
+    if valid_address(address) {
+        dispatch(&lua_focus_cmd(address), &classic_focus_cmd(address));
+    }
+}
+
+pub fn hyprctl_json(args: &[&str]) -> Option<String> {
+    let o = Command::new("hyprctl").arg("-j").args(args).output().ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    String::from_utf8(o.stdout).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MONITORS: &str = r#"[{"id":0,"name":"eDP-1","solitaryBlockedBy":["WINDOWED","CANDIDATE"]},{"id":1,"name":"HDMI-A-1","solitaryBlockedBy":[]}]"#;
+
+    #[test]
+    fn parse_clients_extracts_geometry() {
+        let clients = r#"[
+          {"address":"0x55fff0a6cc10","at":[222,99],"size":[874,522],"workspace":{"id":-98,"name":"special:minimized"},"floating":true,"monitor":0,"class":"x","title":"notas-seguras-nota-abc"},
+          {"address":"0x1","at":[0,0],"size":[10,10],"workspace":{"id":1,"name":"1"},"monitor":1,"class":"y","title":"Other"},
+          {"address":"0x2","at":[5,6],"size":[7,8],"workspace":{"id":2,"name":"2"},"monitor":1,"class":"z","title":"notas-seguras-lista"}
+        ]"#;
+        let names = parse_monitor_names(MONITORS);
+        assert_eq!(names.get(&1).map(String::as_str), Some("HDMI-A-1"));
+        let r = parse_clients(clients, &names, NOTE_TITLE_PREFIX);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, "notas-seguras-nota-abc");
+        assert_eq!(r[0].1, "0x55fff0a6cc10");
+        assert_eq!(
+            r[0].2,
+            Geometry { workspace: "special:minimized".into(), monitor: "eDP-1".into(), x: 222, y: 99, w: 874, h: 522 }
+        );
+        assert!(parse_clients("garbage", &names, NOTE_TITLE_PREFIX).is_empty());
+    }
+
+    #[test]
+    fn parse_locked_cases() {
+        assert_eq!(parse_locked(r#"[{"solitaryBlockedBy":["LOCK"]},{"solitaryBlockedBy":["WORKSPACE"]}]"#), Some(true));
+        assert_eq!(parse_locked(MONITORS), Some(false));
+        assert_eq!(parse_locked(r#"[{"id":0}]"#), Some(false));
+        assert_eq!(parse_locked(r#"[{"solitaryBlockedBy":["WORKSPACE"]}]"#), None);
+        assert_eq!(parse_locked("[]"), None);
+        assert_eq!(parse_locked("nope"), None);
+    }
+
+    #[test]
+    fn dispatch_command_strings() {
+        let a = "0x55ff";
+        assert_eq!(
+            lua_workspace_cmd(a, "3"),
+            r#"hl.dsp.window.move({ window = "address:0x55ff", workspace = "3", follow = false })"#
+        );
+        assert_eq!(lua_move_cmd(a, 10, -20), r#"hl.dsp.window.move({ window = "address:0x55ff", x = 10, y = -20 })"#);
+        assert_eq!(lua_resize_cmd(a, 300, 200), r#"hl.dsp.window.resize({ window = "address:0x55ff", x = 300, y = 200 })"#);
+        assert_eq!(lua_focus_cmd(a), r#"hl.dsp.focus({ window = "address:0x55ff" })"#);
+        assert_eq!(classic_workspace_cmd(a, "special:minimized"), "movetoworkspacesilent special:minimized,address:0x55ff");
+        assert_eq!(classic_move_cmd(a, 10, -20), "movewindowpixel exact 10 -20,address:0x55ff");
+        assert_eq!(classic_resize_cmd(a, 300, 200), "resizewindowpixel exact 300 200,address:0x55ff");
+        assert_eq!(classic_focus_cmd(a), "focuswindow address:0x55ff");
+    }
+
+    #[test]
+    fn validation_rejects_bad_input() {
+        assert!(valid_address("0x55fff0a6cc10"));
+        for bad in ["", "0x", "55ff", "0xZZ", "0x1\" ", "0X1A", "0x1;rm"] {
+            assert!(!valid_address(bad), "{bad}");
+        }
+        assert!(valid_workspace("special:minimized"));
+        assert!(valid_workspace("3"));
+        for bad in ["", "a\"b", "a\\b", "a\nb"] {
+            assert!(!valid_workspace(bad), "{bad:?}");
+        }
+    }
+}

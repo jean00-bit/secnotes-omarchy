@@ -1,4 +1,6 @@
 pub mod crypto;
+pub mod hypr;
+pub mod local;
 pub mod note;
 pub mod sanitize;
 pub mod store;
