@@ -1,0 +1,15 @@
+pub mod crypto;
+
+use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            WebviewWindowBuilder::new(app, "unlock", WebviewUrl::App("unlock.html".into()))
+                .title("Notas Seguras")
+                .build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("erro ao executar o aplicativo");
+}
