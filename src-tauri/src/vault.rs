@@ -40,6 +40,7 @@ pub enum VaultError {
     NotFound,
     WrongPassword,
     Corrupt,
+    Internal,
     Io(String),
 }
 
@@ -51,6 +52,7 @@ impl fmt::Display for VaultError {
             VaultError::NotFound => f.write_str("Nenhum cofre nesta pasta"),
             VaultError::WrongPassword => f.write_str("Senha incorreta"),
             VaultError::Corrupt => f.write_str("Arquivo do cofre danificado"),
+            VaultError::Internal => f.write_str("Erro interno ao processar o cofre"),
             VaultError::Io(e) => write!(f, "Erro ao acessar a pasta: {e}"),
         }
     }
@@ -115,7 +117,7 @@ pub fn create_vault(dir: &Path, password: &str) -> Result<SecretKey, VaultError>
         OsRng.fill_bytes(&mut salt);
     }
     let pw_key = crypto::derive_key_with(password, &salt, KDF_M_KIB, KDF_T, KDF_P)
-        .map_err(|_| VaultError::Corrupt)?;
+        .map_err(|_| VaultError::Internal)?;
     let master = crypto::random_key();
     let wrapped = crypto::seal(&pw_key, VAULT_AAD, master.as_bytes());
     let file = VaultFile {
@@ -129,8 +131,14 @@ pub fn create_vault(dir: &Path, password: &str) -> Result<SecretKey, VaultError>
         },
         chave_mestra: hex::encode(wrapped),
     };
-    let json = serde_json::to_vec_pretty(&file).map_err(|_| VaultError::Corrupt)?;
-    write_atomic(dir, VAULT_FILE, &json)?;
+    let json = serde_json::to_vec_pretty(&file).map_err(|_| VaultError::Internal)?;
+    write_new_atomic(dir, VAULT_FILE, &json).map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            VaultError::AlreadyExists
+        } else {
+            VaultError::from(e)
+        }
+    })?;
     Ok(master)
 }
 
@@ -153,6 +161,7 @@ pub fn unlock_vault(dir: &Path, password: &str) -> Result<SecretKey, VaultError>
         || k.t > MAX_T
         || k.p == 0
         || k.p > MAX_P
+        || k.m_kib < 8 * k.p
     {
         return Err(VaultError::Corrupt);
     }
@@ -162,7 +171,7 @@ pub fn unlock_vault(dir: &Path, password: &str) -> Result<SecretKey, VaultError>
         .ok_or(VaultError::Corrupt)?;
     let wrapped = hex::decode(&file.chave_mestra).map_err(|_| VaultError::Corrupt)?;
     let pw_key = crypto::derive_key_with(password, &salt, k.m_kib, k.t, k.p)
-        .map_err(|_| VaultError::Corrupt)?;
+        .map_err(|_| VaultError::Internal)?;
     let mut raw = crypto::open(&pw_key, VAULT_AAD, &wrapped).map_err(|e| match e {
         crypto::CryptoError::Malformed => VaultError::Corrupt,
         _ => VaultError::WrongPassword,
@@ -179,29 +188,45 @@ pub fn unlock_vault(dir: &Path, password: &str) -> Result<SecretKey, VaultError>
     }
 }
 
-/// Writes `.<name>.tmp`, fsyncs it, renames over `name`, then fsyncs the dir.
-pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+fn write_tmp(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<std::path::PathBuf> {
     let tmp = dir.join(format!(".{name}.tmp"));
-    let dest = dir.join(name);
-    let res = (|| {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let r = (|| {
         let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, &dest)?;
-        File::open(dir)?.sync_all()
+        f.sync_all()
     })();
+    if let Err(e) = r {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(tmp)
+}
+
+/// Writes `.<name>.tmp`, fsyncs it, renames over `name` (replacing it), then fsyncs the dir.
+pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let tmp = write_tmp(dir, name, bytes)?;
+    let res = fs::rename(&tmp, dir.join(name)).and_then(|_| File::open(dir)?.sync_all());
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     res
+}
+
+/// Like `write_atomic` but never replaces an existing `name`: fails with
+/// `ErrorKind::AlreadyExists` (hard_link is atomic and no-clobber).
+pub fn write_new_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let tmp = write_tmp(dir, name, bytes)?;
+    let res = fs::hard_link(&tmp, dir.join(name));
+    let _ = fs::remove_file(&tmp);
+    res?;
+    File::open(dir)?.sync_all()
 }
 
 #[cfg(test)]
@@ -289,5 +314,56 @@ mod tests {
         assert_eq!(fs::read(d.path().join("x.note")).unwrap(), b"dois");
         let names: Vec<_> = snapshot(d.path()).into_keys().collect();
         assert_eq!(names, vec!["x.note".to_string()]);
+    }
+
+    #[test]
+    fn write_new_atomic_never_overwrites() {
+        let d = TempDir::new().unwrap();
+        fs::write(d.path().join("cofre.json"), b"original").unwrap();
+        let e = write_new_atomic(d.path(), "cofre.json", b"novo").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(d.path().join("cofre.json")).unwrap(), b"original");
+        let names: Vec<_> = snapshot(d.path()).into_keys().collect();
+        assert_eq!(names, vec!["cofre.json".to_string()]);
+        write_new_atomic(d.path(), "outro.json", b"ok").unwrap();
+        assert_eq!(fs::read(d.path().join("outro.json")).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn unlock_corrupt_files_return_corrupt_and_stay_untouched() {
+        let salt = [3u8; 16];
+        let pw = crypto::derive_key_with("pw", &salt, 64, 1, 1).unwrap();
+        let good = hex::encode(crypto::seal(&pw, VAULT_AAD, &[9u8; 32]));
+        let short_key = hex::encode(crypto::seal(&pw, VAULT_AAD, &[9u8; 16]));
+        let trunc = hex::encode(&hex::decode(&good).unwrap()[..20]);
+        let mk = |alg: &str, m: u32, salt_hex: &str, cm: &str| {
+            format!(
+                r#"{{"formato":1,"kdf":{{"alg":"{alg}","m_kib":{m},"t":1,"p":1,"salt":"{salt_hex}"}},"chave_mestra":"{cm}"}}"#
+            )
+        };
+        let sh = hex::encode(salt);
+        let cases: Vec<(&str, String, VaultError)> = vec![
+            ("json invalido", "{nao e json".into(), VaultError::Corrupt),
+            ("salt hex ruim", mk("argon2id", 64, "zz", &good), VaultError::Corrupt),
+            ("chave hex ruim", mk("argon2id", 64, &sh, "zz"), VaultError::Corrupt),
+            ("salt curto", mk("argon2id", 64, "0011", &good), VaultError::Corrupt),
+            ("alg errado", mk("argon2i", 64, &sh, &good), VaultError::Corrupt),
+            ("m_kib absurdo", mk("argon2id", MAX_M_KIB + 1, &sh, &good), VaultError::Corrupt),
+            ("chave truncada", mk("argon2id", 64, &sh, &trunc), VaultError::Corrupt),
+            ("chave com tamanho errado", mk("argon2id", 64, &sh, &short_key), VaultError::Corrupt),
+            ("senha errada", mk("argon2id", 64, &sh, &good), VaultError::WrongPassword),
+        ];
+        for (name, content, expected) in cases {
+            let d = TempDir::new().unwrap();
+            fs::write(d.path().join("cofre.json"), &content).unwrap();
+            let pwd = if expected == VaultError::WrongPassword { "outra" } else { "pw" };
+            assert_eq!(unlock_vault(d.path(), pwd).unwrap_err(), expected, "{name}");
+            assert_eq!(fs::read(d.path().join("cofre.json")).unwrap(), content.as_bytes(), "{name}");
+            assert_eq!(snapshot(d.path()).len(), 1, "{name}");
+        }
+        // sanity: the good file unlocks
+        let d = TempDir::new().unwrap();
+        fs::write(d.path().join("cofre.json"), mk("argon2id", 64, &sh, &good)).unwrap();
+        assert_eq!(unlock_vault(d.path(), "pw").unwrap().as_bytes(), &[9u8; 32]);
     }
 }
