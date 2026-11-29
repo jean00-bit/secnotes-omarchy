@@ -27,22 +27,40 @@ if [ ! -f "$BINDINGS" ]; then
   exit 0
 fi
 
-if grep -qF -- "$BEGIN" "$BINDINGS"; then
-  echo "==> Bloco do Hyprland já existe em $BINDINGS (não mexi)"
-else
-  echo "==> Adicionando a regra e o atalho Super+N em $BINDINGS"
-  cp "$BINDINGS" "$BINDINGS.bak.$(date +%s)"
-  # The Wayland class is the binary name (GTK prgname), not the bundle id.
-  # float = true (not the floating-window tag): Omarchy's tag also forces 875x600,
-  # which would override the 300x300 notes and the 380x560 list.
-  cat >> "$BINDINGS" <<LUA
-
-$BEGIN
-o.window("^(notas-seguras)\$", { float = true })
+# The Wayland class is the binary name (GTK prgname), not the bundle id.
+# float = true (not the floating-window tag): Omarchy's tag also forces 875x600,
+# which would override the 300x300 notes and the 380x560 list.
+# The GTK folder picker opens at about 1230x950, taller than a 768 px screen, which hides
+# its "Abrir" button; give it a size that fits and centre it.
+BLOCK="$(cat <<'LUA'
+-- notas-seguras: begin
+o.window("^(notas-seguras)$", { float = true })
+o.window({ class = "^(notas-seguras)$", title = "^(Escolha a pasta das notas)$" }, { center = true, size = { 800, 560 } })
 o.bind("SUPER + N", "Notas Seguras", { launch = "notas-seguras" })
-$END
+-- notas-seguras: end
 LUA
+)"
+
+# Write the new file next to the old one; replace (with a backup) only if it changed.
+tmp="$(mktemp "$BINDINGS.XXXXXX")"
+if grep -qxF -- "$BEGIN" "$BINDINGS"; then
+  # Replace everything between the markers (inclusive) with the current block.
+  BLOCK="$BLOCK" awk -v b="$BEGIN" -v e="$END" '
+    $0 == b { print ENVIRON["BLOCK"]; skip = 1; next }
+    skip && $0 == e { skip = 0; next }
+    !skip { print }
+  ' "$BINDINGS" > "$tmp"
+else
+  { cat "$BINDINGS"; printf '\n%s\n' "$BLOCK"; } > "$tmp"
 fi
+if cmp -s "$tmp" "$BINDINGS"; then
+  echo "==> Bloco do notas-seguras em $BINDINGS já está atualizado"
+else
+  echo "==> Gravando a regra e o atalho Super+N em $BINDINGS"
+  cp "$BINDINGS" "$BINDINGS.bak.$(date +%s)"
+  cat "$tmp" > "$BINDINGS"
+fi
+rm -f "$tmp"
 
 if command -v hyprctl >/dev/null && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
   echo "==> hyprctl reload"
