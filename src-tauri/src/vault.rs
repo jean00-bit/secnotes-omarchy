@@ -31,6 +31,7 @@ pub enum FolderState {
     Empty,
     HasVault,
     NotEmptyNoVault,
+    VaultLookalike,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub enum VaultError {
     NotFound,
     WrongPassword,
     Corrupt,
+    Lookalike,
     Internal,
     Io(String),
 }
@@ -52,6 +54,9 @@ impl fmt::Display for VaultError {
             VaultError::NotFound => f.write_str("Nenhum cofre nesta pasta"),
             VaultError::WrongPassword => f.write_str("Senha incorreta"),
             VaultError::Corrupt => f.write_str("Arquivo do cofre danificado"),
+            VaultError::Lookalike => f.write_str(
+                "Esta pasta tem um arquivo parecido com o cofre (ex.: cópia de sincronização). Verifique a pasta antes de criar um cofre novo.",
+            ),
             VaultError::Internal => f.write_str("Erro interno ao processar o cofre"),
             VaultError::Io(e) => write!(f, "Erro ao acessar a pasta: {e}"),
         }
@@ -82,12 +87,30 @@ struct VaultFile {
     chave_mestra: String,
 }
 
+/// A name a sync tool may give the vault when it copies or renames it: starts with `cofre`,
+/// contains `.json`, and is not `cofre.json` itself (e.g. `cofre (1).json`,
+/// `cofre.json.conflict1`).
+fn is_vault_lookalike(name: &str) -> bool {
+    name != VAULT_FILE && name.starts_with("cofre") && name.contains(".json")
+}
+
+fn has_vault_lookalike(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .map(|rd| rd.flatten().any(|e| is_vault_lookalike(&e.file_name().to_string_lossy())))
+        .unwrap_or(false)
+}
+
+/// `VaultLookalike`: no `cofre.json`, but a copy of it (see `is_vault_lookalike`). The UI
+/// warns and does not offer to create a vault, so a second PC does not create a second one.
 pub fn folder_state(dir: &Path) -> FolderState {
     if !dir.is_dir() {
         return FolderState::Missing;
     }
     if dir.join(VAULT_FILE).exists() {
         return FolderState::HasVault;
+    }
+    if has_vault_lookalike(dir) {
+        return FolderState::VaultLookalike;
     }
     match fs::read_dir(dir) {
         Ok(rd) => {
@@ -105,18 +128,25 @@ pub fn folder_state(dir: &Path) -> FolderState {
 }
 
 pub fn create_vault(dir: &Path, password: &str) -> Result<SecretKey, VaultError> {
+    create_vault_with(dir, password, KDF_M_KIB, KDF_T, KDF_P)
+}
+
+fn create_vault_with(dir: &Path, password: &str, m_kib: u32, t: u32, p: u32) -> Result<SecretKey, VaultError> {
     if !dir.is_dir() {
         return Err(VaultError::FolderMissing);
     }
     if dir.join(VAULT_FILE).exists() {
         return Err(VaultError::AlreadyExists);
     }
+    if has_vault_lookalike(dir) {
+        return Err(VaultError::Lookalike);
+    }
     let mut salt = [0u8; 16];
     {
         use chacha20poly1305::aead::{rand_core::RngCore, OsRng};
         OsRng.fill_bytes(&mut salt);
     }
-    let pw_key = crypto::derive_key_with(password, &salt, KDF_M_KIB, KDF_T, KDF_P)
+    let pw_key = crypto::derive_key_with(password, &salt, m_kib, t, p)
         .map_err(|_| VaultError::Internal)?;
     let master = crypto::random_key();
     let wrapped = crypto::seal(&pw_key, VAULT_AAD, master.as_bytes());
@@ -124,9 +154,9 @@ pub fn create_vault(dir: &Path, password: &str) -> Result<SecretKey, VaultError>
         formato: 1,
         kdf: Kdf {
             alg: "argon2id".into(),
-            m_kib: KDF_M_KIB,
-            t: KDF_T,
-            p: KDF_P,
+            m_kib,
+            t,
+            p,
             salt: hex::encode(salt),
         },
         chave_mestra: hex::encode(wrapped),
@@ -412,5 +442,85 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(d.path().join("cofre.json")).unwrap(), b"conteudo");
         assert_eq!(snapshot(d.path()).len(), 1);
+    }
+
+    #[test]
+    fn folder_state_detects_vault_lookalikes() {
+        for name in ["cofre (1).json", "cofre.json.conflict1", "cofre-conflito.json", "cofre.json~"] {
+            let d = TempDir::new().unwrap();
+            fs::write(d.path().join(name), b"{}").unwrap();
+            fs::write(d.path().join("x.note"), b"x").unwrap();
+            assert_eq!(folder_state(d.path()), FolderState::VaultLookalike, "{name}");
+            // Creation is refused too, and nothing is written.
+            let before = snapshot(d.path());
+            assert_eq!(create_vault(d.path(), "segredo").unwrap_err(), VaultError::Lookalike, "{name}");
+            assert_eq!(before, snapshot(d.path()), "{name}");
+        }
+        // The real vault wins over a look-alike.
+        let d = TempDir::new().unwrap();
+        create_vault(d.path(), "segredo").unwrap();
+        fs::write(d.path().join("cofre (1).json"), b"{}").unwrap();
+        assert_eq!(folder_state(d.path()), FolderState::HasVault);
+        // Hidden temp files and unrelated names are not look-alikes.
+        let d = TempDir::new().unwrap();
+        fs::write(d.path().join(".cofre.json.0011.tmp"), b"x").unwrap();
+        assert_eq!(folder_state(d.path()), FolderState::Empty);
+        fs::write(d.path().join("cofrinho.txt"), b"x").unwrap();
+        assert_eq!(folder_state(d.path()), FolderState::NotEmptyNoVault);
+    }
+
+    #[test]
+    fn nfc_and_nfd_passwords_open_the_same_vault() {
+        let nfc = "caf\u{e9}-segredo";
+        let nfd = "cafe\u{301}-segredo";
+        assert_ne!(nfc, nfd);
+        let d = TempDir::new().unwrap();
+        let a = create_vault(d.path(), nfd).unwrap();
+        let b = unlock_vault(d.path(), nfc).unwrap();
+        assert_eq!(a.as_bytes(), b.as_bytes());
+        let d = TempDir::new().unwrap();
+        let a = create_vault(d.path(), nfc).unwrap();
+        let b = unlock_vault(d.path(), nfd).unwrap();
+        assert_eq!(a.as_bytes(), b.as_bytes());
+    }
+
+    fn golden_dir() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/golden-v1")
+    }
+    const GOLDEN_PW: &str = "senha dourada caf\u{e9}";
+    const GOLDEN_ID: &str = "00112233445566778899aabbccddeeff";
+    const GOLDEN_HTML: &str = "<b>Ol\u{e1}</b>, <i>mundo</i><ul><li>um</li></ul>";
+
+    /// Pins the on-disk format: a vault and a note written by format v1 must keep opening.
+    #[test]
+    fn golden_vault_and_note_still_open() {
+        let dir = golden_dir();
+        let key = unlock_vault(&dir, GOLDEN_PW).unwrap();
+        let bytes = fs::read(dir.join(format!("{GOLDEN_ID}.note"))).unwrap();
+        assert_eq!(&bytes[..6], b"NSN1\x01\x00");
+        let n = crate::note::decode_note(&key, &bytes).unwrap();
+        assert_eq!(n.id, GOLDEN_ID);
+        assert_eq!(n.cor, crate::note::Color::Verde);
+        assert_eq!(n.html, GOLDEN_HTML);
+        assert_eq!((n.criada_em, n.editada_em), (1_700_000_000_000, 1_700_000_001_000));
+        assert_eq!(unlock_vault(&dir, "senha errada").unwrap_err(), VaultError::WrongPassword);
+    }
+
+    /// Writes the golden fixture. Run once: `cargo test -- --ignored gerar_golden`.
+    #[test]
+    #[ignore]
+    fn gerar_golden() {
+        let dir = golden_dir();
+        fs::create_dir_all(&dir).unwrap();
+        assert!(fs::read_dir(&dir).unwrap().next().is_none(), "a pasta do golden já tem arquivos");
+        let key = create_vault_with(&dir, GOLDEN_PW, 8, 1, 1).unwrap();
+        let n = crate::note::Note {
+            id: GOLDEN_ID.into(),
+            cor: crate::note::Color::Verde,
+            html: GOLDEN_HTML.into(),
+            criada_em: 1_700_000_000_000,
+            editada_em: 1_700_000_001_000,
+        };
+        fs::write(dir.join(format!("{GOLDEN_ID}.note")), crate::note::encode_note(&key, &n)).unwrap();
     }
 }

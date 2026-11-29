@@ -28,6 +28,15 @@
       </div>
     </section>
 
+    <!-- Folder has a copy of the vault (e.g. a sync conflict copy) but no cofre.json -->
+    <section id="v-parecido" hidden>
+      <p class="alerta">Esta pasta tem um arquivo parecido com o cofre (ex.: cópia de sincronização). Verifique a pasta antes de criar um cofre novo.</p>
+      <div class="acoes">
+        <button id="b-verificar" class="btn" type="button">Verificar de novo</button>
+        <button class="btn-claro b-outra" type="button">Escolher outra pasta</button>
+      </div>
+    </section>
+
     <!-- New vault -->
     <form id="f-criar" hidden>
       <label>Crie uma senha
@@ -37,6 +46,7 @@
         <input id="senha-repete" type="password" autocomplete="off" spellcheck="false">
       </label>
       <p class="alerta">Se você esquecer esta senha, as notas não podem ser recuperadas.</p>
+      <p class="dica">Já usa em outro PC? Espere a pasta sincronizar antes de continuar.</p>
       <div class="acoes">
         <button id="b-criar" class="btn" type="submit">Criar</button>
         <button class="btn-link b-outra" type="button">Escolher outra pasta</button>

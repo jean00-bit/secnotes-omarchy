@@ -22,7 +22,6 @@ pub fn preview_text(html: &str, max_chars: usize) -> String {
         out.push_str(&rest[..lt]);
         let Some(gt) = rest[lt..].find('>') else { break };
         let tag = &rest[lt + 1..lt + gt];
-        let is_close = tag.starts_with('/');
         let name = tag.trim_start_matches('/');
         if name == "br" {
             out.push('\n');

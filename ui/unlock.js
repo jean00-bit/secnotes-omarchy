@@ -4,7 +4,7 @@
   const { invoke } = window.__TAURI__.core;
   const $ = (id) => document.getElementById(id);
 
-  const views = ['v-escolher', 'v-confirmar', 'f-criar', 'f-abrir'];
+  const views = ['v-escolher', 'v-confirmar', 'v-parecido', 'f-criar', 'f-abrir'];
   let ocupado = false;
 
   function mostrar(id) {
@@ -47,6 +47,11 @@
       case 'not_empty_no_vault':
         mostrarPasta(pasta);
         mostrar('v-confirmar');
+        break;
+      case 'vault_lookalike':
+        // Never offer to create a second vault next to a copy of the first.
+        mostrarPasta(pasta);
+        mostrar('v-parecido');
         break;
       case 'missing':
         mostrarPasta(null);
@@ -91,7 +96,8 @@
       erro(String(e));
       const msg = String(e);
       if (msg.startsWith('Pasta não encontrada') || msg.startsWith('Nenhuma pasta') ||
-          msg.startsWith('Já existe um cofre') || msg.startsWith('Nenhum cofre')) {
+          msg.startsWith('Já existe um cofre') || msg.startsWith('Nenhum cofre') ||
+          msg.startsWith('Esta pasta tem um arquivo parecido')) {
         await carregar();
         erro(msg);
       }
@@ -105,6 +111,8 @@
 
   $('b-escolher').addEventListener('click', escolher);
   for (const b of document.querySelectorAll('.b-outra')) b.addEventListener('click', escolher);
+
+  $('b-verificar').addEventListener('click', () => carregar());
 
   $('b-confirmar').addEventListener('click', () => {
     erro('');

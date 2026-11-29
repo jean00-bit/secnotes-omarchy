@@ -1,0 +1,11 @@
+{
+  "formato": 1,
+  "kdf": {
+    "alg": "argon2id",
+    "m_kib": 8,
+    "t": 1,
+    "p": 1,
+    "salt": "d9cac03acf78a8ac50dd6d5fe374b177"
+  },
+  "chave_mestra": "35072a223ea367544f61641a98f1202cec33ab0b290e8531c8af4e067682108e7efb4fd057fd64524d19b1dec27b2d5c7a3563f9f52be5cf7bc5519443e8564c805601afc9551a9a"
+}

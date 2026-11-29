@@ -99,7 +99,11 @@ cargo tauri build --no-bundle
 
 echo "==> Instalando o binário em $BIN_DIR"
 mkdir -p "$BIN_DIR"
-install -m 0755 target/release/notas-seguras "$BIN_DIR/notas-seguras"
+# Copy to a temporary name and rename over the old binary, so a running instance keeps its
+# (old) file and nothing ever sees a half-written binary.
+tmp_bin="$(mktemp "$BIN_DIR/.notas-seguras.XXXXXX")"
+install -m 0755 target/release/notas-seguras "$tmp_bin"
+mv -f "$tmp_bin" "$BIN_DIR/notas-seguras"
 
 echo "==> Instalando o atalho em $APP_DIR"
 mkdir -p "$APP_DIR"

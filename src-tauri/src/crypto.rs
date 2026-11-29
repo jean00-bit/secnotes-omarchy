@@ -3,7 +3,7 @@ use chacha20poly1305::{
     aead::{Aead, AeadCore, KeyInit, OsRng, Payload},
     XChaCha20Poly1305, XNonce,
 };
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
@@ -70,7 +70,8 @@ pub fn derive_key(password: &str, salt: &[u8; 16]) -> Result<SecretKey, CryptoEr
     derive_key_with(password, salt, 65536, 3, 1)
 }
 
-/// Argon2id with explicit parameters (memory in KiB, iterations, lanes).
+/// Argon2id with explicit parameters (memory in KiB, iterations, lanes). The password is
+/// NFC-normalized first (`normalize_password`); vault create and unlock both go through here.
 pub fn derive_key_with(
     password: &str,
     salt: &[u8; 16],
@@ -81,10 +82,24 @@ pub fn derive_key_with(
     let params = Params::new(m_kib, t, p, Some(32)).map_err(|_| CryptoError::Kdf)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut out = [0u8; 32];
+    let password = normalize_password(password);
     let res = argon.hash_password_into(password.as_bytes(), salt, &mut out);
     let key = res.map(|_| SecretKey::new(out)).map_err(|_| CryptoError::Kdf);
     out.zeroize();
     key
+}
+
+/// NFC form of the password, so the same password typed as precomposed (é) or decomposed
+/// (e + ◌́) characters derives the same key. The buffer is sized up front (NFC grows a string
+/// by at most 3x) so it never reallocates and leaves an unzeroized copy behind; it is zeroized
+/// on drop.
+pub fn normalize_password(p: &str) -> Zeroizing<String> {
+    use unicode_normalization::UnicodeNormalization;
+    let mut out = Zeroizing::new(String::with_capacity(p.len() * 3 + 4));
+    for c in p.nfc() {
+        out.push(c);
+    }
+    out
 }
 
 pub fn random_key() -> SecretKey {
@@ -176,5 +191,15 @@ mod tests {
     fn open_truncated_is_malformed() {
         let k = random_key();
         assert_eq!(open(&k, b"h", &[0u8; 39]), Err(CryptoError::Malformed));
+    }
+
+    #[test]
+    fn password_is_nfc_normalized() {
+        assert_eq!(normalize_password("cafe\u{301}").as_str(), "caf\u{e9}");
+        assert_eq!(normalize_password("caf\u{e9}").as_str(), "caf\u{e9}");
+        assert_eq!(normalize_password("abc").as_str(), "abc");
+        let a = derive_key_with("cafe\u{301}", &SALT, 8, 1, 1).unwrap();
+        let b = derive_key_with("caf\u{e9}", &SALT, 8, 1, 1).unwrap();
+        assert_eq!(a.as_bytes(), b.as_bytes());
     }
 }

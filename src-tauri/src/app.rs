@@ -94,15 +94,38 @@ pub fn note_url(file: &str, id: &str) -> String {
     format!("note.html?file={}&id={}", percent_encode(file), percent_encode(id))
 }
 
-/// A note window that closes while a lock is in progress, or after the key is gone, was
-/// closed by the lock; otherwise the user closed it.
-pub fn closed_by_lock(locking: bool, unlocked: bool) -> bool {
-    locking || !unlocked
+/// Whether a note window that just closed stays in the reopen set (`abertas`). Only the
+/// note's own × (`user_x`, set by `fechar_pelo_x`) removes it, and not while locking or
+/// locked. Any other close keeps it: Omarchy's power menu and Ctrl+Alt+Del run
+/// `omarchy-hyprland-window-close-all` before shutdown/reboot/logout, which sends every
+/// window a normal close request; Super+W and app exit look the same.
+pub fn keep_in_abertas(user_x: bool, locking: bool, unlocked: bool) -> bool {
+    !user_x || locking || !unlocked
 }
 
-/// User close removes the note from the reopen set; lock close keeps it. True if changed.
-pub fn on_note_closed(abertas: &mut BTreeMap<String, Geometry>, key: &str, by_lock: bool) -> bool {
-    !by_lock && abertas.remove(key).is_some()
+/// Removes the note from the reopen set unless `keep`. True if changed.
+pub fn on_note_closed(abertas: &mut BTreeMap<String, Geometry>, key: &str, keep: bool) -> bool {
+    !keep && abertas.remove(key).is_some()
+}
+
+/// Expected hash and `criada_em` for `salvar_nota`. The expected hash is the `base` the
+/// editor sent: the hash of the version it actually shows (from the last `ler_nota` result it
+/// applied, or its last save). Never what this run last read, because the editor may have
+/// discarded that read. A missing or malformed base means "no expected version", so an
+/// existing file gets a conflict copy instead of being overwritten. `lido` is (id,
+/// criada_em) from the last read or save of this file in this run; the id must match.
+pub fn save_expectation(
+    base: Option<&str>,
+    lido: Option<(&str, i64)>,
+    id: &str,
+    now: i64,
+) -> Result<(Option<Hash>, i64), String> {
+    let expected = base.and_then(|b| hex::decode(b).ok()).and_then(|v| <Hash>::try_from(v).ok());
+    match lido {
+        Some((lid, _)) if lid != id => Err("Nota inválida".into()),
+        Some((_, criada_em)) => Ok((expected, criada_em)),
+        None => Ok((expected, now)),
+    }
 }
 
 /// Updates `abertas` from parsed `hyprctl clients` for note windows this run has open
@@ -147,6 +170,7 @@ pub fn pasta_estado_str(s: Option<FolderState>) -> &'static str {
         Some(FolderState::Empty) => "empty",
         Some(FolderState::HasVault) => "has_vault",
         Some(FolderState::NotEmptyNoVault) => "not_empty_no_vault",
+        Some(FolderState::VaultLookalike) => "vault_lookalike",
     }
 }
 
@@ -181,13 +205,11 @@ fn now_ms() -> i64 {
 // State
 // ---------------------------------------------------------------------------------------
 
-/// What this run last read or wrote for a file. Used by `salvar_nota` as the expected hash.
-/// Deliberately NOT refreshed by `listar`'s scan: if the list rescans after a remote change
-/// while the note has unsaved edits, the save must still detect the change and write a
-/// conflict copy (Review Focus).
+/// Id and creation time of a file this run last read or wrote. The expected hash for a save
+/// is NOT kept here: it travels with the editor (`base`, see `save_expectation`), because a
+/// read the editor discarded must not count as read.
 #[derive(Clone)]
 struct Lido {
-    hash: Hash,
     id: String,
     criada_em: i64,
 }
@@ -210,6 +232,8 @@ pub struct AppState {
     generation: u64,
     /// Open note windows: label -> file.
     janelas: HashMap<String, String>,
+    /// Labels of note windows whose own × was pressed (`fechar_pelo_x`).
+    fechadas_pelo_x: HashSet<String>,
 }
 
 pub struct Shared {
@@ -363,7 +387,7 @@ pub fn open_unlock(app: &AppHandle) -> Result<(), String> {
     }
     builder(app, UNLOCK_LABEL, "unlock.html")
         .title(UNLOCK_TITLE)
-        .inner_size(420.0, 360.0)
+        .inner_size(420.0, 400.0)
         .center()
         .build()
         .map(|_| ())
@@ -486,10 +510,14 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         let mut s = st(app);
         match s.janelas.remove(window.label()) {
             Some(file) => {
-                let by_lock = closed_by_lock(s.locking, s.key.is_some());
-                on_note_closed(&mut s.local.abertas, &file_key(&file), by_lock)
+                let user_x = s.fechadas_pelo_x.remove(window.label());
+                let keep = keep_in_abertas(user_x, s.locking, s.key.is_some());
+                on_note_closed(&mut s.local.abertas, &file_key(&file), keep)
             }
-            None => false,
+            None => {
+                s.fechadas_pelo_x.remove(window.label());
+                false
+            }
         }
     };
     if changed {
@@ -561,6 +589,7 @@ fn post_unlock(app: &AppHandle, dir: PathBuf, key: SecretKey) -> Result<(), Stri
         s.hashes = scan.entries.iter().map(|e| (e.file.clone(), e.hash)).collect();
         s.lidos.clear();
         s.janelas.clear();
+        s.fechadas_pelo_x.clear();
         s.watcher = watcher;
         s.locking = false;
         s.generation += 1;
@@ -661,6 +690,7 @@ pub fn do_lock(app: &AppHandle) {
         s.hashes.clear();
         s.lidos.clear();
         s.janelas.clear();
+        s.fechadas_pelo_x.clear();
         s.dir = None;
         s.locking = false;
         (s.key.take(), s.watcher.take())
@@ -817,6 +847,9 @@ pub struct NotaLida {
     file: String,
     cor: Color,
     html: String,
+    /// Hex sha256 of the file read. The editor keeps it as its `base` only if it applies
+    /// this content, and sends it back with the next save.
+    hash: String,
 }
 
 #[tauri::command]
@@ -832,10 +865,10 @@ pub async fn ler_nota(app: AppHandle, file: String) -> Result<NotaLida, String> 
             let mut s = st(&app);
             if s.generation == gen {
                 s.hashes.insert(file.clone(), hash);
-                s.lidos.insert(file.clone(), Lido { hash, id: note.id.clone(), criada_em: note.criada_em });
+                s.lidos.insert(file.clone(), Lido { id: note.id.clone(), criada_em: note.criada_em });
             }
         }
-        Ok(NotaLida { id: note.id, file, cor: note.cor, html: note.html })
+        Ok(NotaLida { id: note.id, file, cor: note.cor, html: note.html, hash: hex::encode(hash) })
     })
     .await
 }
@@ -844,6 +877,8 @@ pub async fn ler_nota(app: AppHandle, file: String) -> Result<NotaLida, String> 
 pub struct Salvo {
     file: String,
     conflito: bool,
+    /// Hex sha256 of what was written: the editor's new `base`.
+    hash: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -859,6 +894,7 @@ pub async fn salvar_nota(
     id: String,
     cor: String,
     html: String,
+    base: Option<String>,
 ) -> Result<Salvo, String> {
     blocking(move || {
         let cor = parse_color(&cor)?;
@@ -868,13 +904,10 @@ pub async fn salvar_nota(
         let (key, dir, gen) = unlocked(&app, true)?;
         let now = now_ms();
         let (expected, criada_em) = match &file {
-            Some(f) => match st(&app).lidos.get(f) {
-                Some(l) if l.id != id => return Err("Nota inválida".into()),
-                Some(l) => (Some(l.hash), l.criada_em),
-                // Never read in this run: no expected hash, so an existing file is never
-                // overwritten (store::save writes a conflict copy).
-                None => (None, now),
-            },
+            Some(f) => {
+                let lido = st(&app).lidos.get(f).map(|l| (l.id.clone(), l.criada_em));
+                save_expectation(base.as_deref(), lido.as_ref().map(|(i, c)| (i.as_str(), *c)), &id, now)?
+            }
             None => (None, now),
         };
         let note = Note { id: id.clone(), cor, html: sanitize_html(&html), criada_em, editada_em: now };
@@ -891,10 +924,10 @@ pub async fn salvar_nota(
         let retitle = {
             let mut s = st(&app);
             if s.generation != gen {
-                return Ok(Salvo { file: new_file, conflito });
+                return Ok(Salvo { file: new_file, conflito, hash: hex::encode(hash) });
             }
             s.hashes.insert(new_file.clone(), hash);
-            s.lidos.insert(new_file.clone(), Lido { hash, id: id.clone(), criada_em });
+            s.lidos.insert(new_file.clone(), Lido { id: id.clone(), criada_em });
             let mut retitle = None;
             if conflito {
                 if let Some(old) = &file {
@@ -917,7 +950,7 @@ pub async fn salvar_nota(
             }
             let _ = app.emit_to(LIST_LABEL, EV_CONFLITO, ConflitoPayload { file: new_file.clone(), original: file });
         }
-        Ok(Salvo { file: new_file, conflito })
+        Ok(Salvo { file: new_file, conflito, hash: hex::encode(hash) })
     })
     .await
 }
@@ -940,7 +973,7 @@ pub async fn nova_nota(app: AppHandle) -> Result<(), String> {
                 return Err(MSG_BLOQUEADO.into());
             }
             s.hashes.insert(file.clone(), hash);
-            s.lidos.insert(file.clone(), Lido { hash, id: note.id.clone(), criada_em: now });
+            s.lidos.insert(file.clone(), Lido { id: note.id.clone(), criada_em: now });
         }
         open_note_window(&app, &file, &note.id)
     })
@@ -962,21 +995,30 @@ pub async fn abrir_nota(app: AppHandle, file: String) -> Result<(), String> {
     .await
 }
 
-/// Closes the note's window, deletes the file (only the version last seen by this run) and
-/// removes it from `abertas`.
+/// Deletes the file (only the version last seen by this run), then closes its window and
+/// removes it from `abertas`. If the note is open, its window is asked to save first
+/// (`salvar-agora`, up to 1 s), so its last edits are on disk and in `hashes` before the
+/// check. If the check refuses (changed on another PC), nothing is deleted and the window
+/// stays open. If that flush produced a conflict copy, the window now edits the copy and is
+/// left open; the original file the user asked to delete is still deleted.
 #[tauri::command]
 pub async fn excluir_nota(app: AppHandle, file: String) -> Result<(), String> {
     blocking(move || {
         let (_, dir, _) = unlocked(&app, false)?;
-        let hash = hash_for_delete(&st(&app).hashes, &file)?;
-        if let Some((_, w)) = window_for_file(&app, &file) {
-            let _ = w.destroy();
+        if let Some((label, _)) = window_for_file(&app, &file) {
+            flush_notes(&app, &[label], FLUSH_TIMEOUT);
         }
+        let hash = hash_for_delete(&st(&app).hashes, &file)?;
         match store::delete(&dir, &file, hash) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // already gone
             Err(e) if e.to_string() == "nota alterada por fora" => return Err(MSG_ALTERADA.into()),
             Err(_) => return Err("Não foi possível excluir a nota".into()),
+        }
+        // destroy() skips the close request, so the window does not save (which would
+        // recreate the file as a conflict copy).
+        if let Some((_, w)) = window_for_file(&app, &file) {
+            let _ = w.destroy();
         }
         {
             let mut s = st(&app);
@@ -988,6 +1030,23 @@ pub async fn excluir_nota(app: AppHandle, file: String) -> Result<(), String> {
         Ok(())
     })
     .await
+}
+
+/// Called by the note's own × (with `sim = true`) right before it closes the window, so the
+/// close removes the note from the reopen set. `sim = false` undoes it (the close was
+/// cancelled because the save failed).
+#[tauri::command]
+pub fn fechar_pelo_x(app: AppHandle, window: WebviewWindow, sim: bool) {
+    let label = window.label().to_string();
+    if !label.starts_with(NOTE_LABEL_PREFIX) {
+        return;
+    }
+    let mut s = st(&app);
+    if sim {
+        s.fechadas_pelo_x.insert(label);
+    } else {
+        s.fechadas_pelo_x.remove(&label);
+    }
 }
 
 #[tauri::command]
@@ -1081,11 +1140,16 @@ mod tests {
     }
 
     #[test]
-    fn closed_by_lock_when_locking_or_already_locked() {
-        assert!(closed_by_lock(true, true));
-        assert!(closed_by_lock(false, false));
-        assert!(closed_by_lock(true, false));
-        assert!(!closed_by_lock(false, true));
+    fn only_the_notes_own_x_removes_it_from_the_open_set() {
+        // × while unlocked and not locking: the user closed it on purpose.
+        assert!(!keep_in_abertas(true, false, true));
+        // Window-manager close, close-all on shutdown/logout, app exit: keep.
+        assert!(keep_in_abertas(false, false, true));
+        assert!(keep_in_abertas(false, false, false));
+        // Lock in progress or already locked: keep, even if × was pressed.
+        assert!(keep_in_abertas(false, true, true));
+        assert!(keep_in_abertas(true, true, true));
+        assert!(keep_in_abertas(true, false, false));
     }
 
     #[test]
@@ -1097,10 +1161,52 @@ mod tests {
     }
 
     #[test]
-    fn closed_by_lock_keeps_open_set() {
+    fn kept_close_keeps_open_set() {
         let mut a = BTreeMap::from([(ID.to_string(), g("1", 0))]);
         assert!(!on_note_closed(&mut a, ID, true));
         assert!(a.contains_key(ID));
+    }
+
+    #[test]
+    fn save_expectation_uses_only_the_editors_base() {
+        let base = [7u8; 32];
+        let hex_base = hex::encode(base);
+        // The base the editor sent is the expected hash; criada_em comes from the read.
+        assert_eq!(save_expectation(Some(&hex_base), Some((ID, 11)), ID, 99).unwrap(), (Some(base), 11));
+        // No base: no expected hash (an existing file gets a conflict copy).
+        assert_eq!(save_expectation(None, Some((ID, 11)), ID, 99).unwrap(), (None, 11));
+        // Garbage base is treated as no base.
+        assert_eq!(save_expectation(Some("zz"), None, ID, 99).unwrap(), (None, 99));
+        assert_eq!(save_expectation(Some(&hex_base[..10]), None, ID, 99).unwrap(), (None, 99));
+        // Never read in this run: criada_em = now.
+        assert_eq!(save_expectation(Some(&hex_base), None, ID, 99).unwrap(), (Some(base), 99));
+        // The id must match what was read.
+        assert!(save_expectation(Some(&hex_base), Some(("ffffffffffffffffffffffffffffffff", 11)), ID, 99).is_err());
+    }
+
+    /// Important 1: a read whose result the editor discarded must not let a later save
+    /// overwrite the version it never showed.
+    #[test]
+    fn discarded_read_cannot_make_a_later_save_overwrite() {
+        use crate::crypto::random_key;
+        use crate::note::encode_note;
+        let d = tempfile::TempDir::new().unwrap();
+        let k = random_key();
+        let mk = |html: &str| Note { id: ID.into(), cor: Color::Amarelo, html: html.into(), criada_em: 1, editada_em: 2 };
+        // The editor loads v1: its base is v1's hash.
+        let (file, h1) = match store::save(d.path(), &k, &mk("v1"), None, None).unwrap() {
+            SaveOutcome::Saved { file, hash } => (file, hash),
+            o => panic!("{o:?}"),
+        };
+        let base = hex::encode(h1);
+        // The other PC's version lands; ler_nota reads it, but the editor drops the result.
+        std::fs::write(d.path().join(&file), encode_note(&k, &mk("remoto"))).unwrap();
+        let (_remote, _h2) = store::read(d.path(), &k, &file).unwrap();
+        // The next save still carries the old base.
+        let (expected, _) = save_expectation(Some(&base), Some((ID, 1)), ID, 3).unwrap();
+        let out = store::save(d.path(), &k, &mk("local"), Some(&file), expected).unwrap();
+        assert!(matches!(out, SaveOutcome::Conflict { .. }), "{out:?}");
+        assert_eq!(store::read(d.path(), &k, &file).unwrap().0.html, "remoto");
     }
 
     #[test]
@@ -1152,6 +1258,7 @@ mod tests {
         assert_eq!(pasta_estado_str(Some(FolderState::Empty)), "empty");
         assert_eq!(pasta_estado_str(Some(FolderState::HasVault)), "has_vault");
         assert_eq!(pasta_estado_str(Some(FolderState::NotEmptyNoVault)), "not_empty_no_vault");
+        assert_eq!(pasta_estado_str(Some(FolderState::VaultLookalike)), "vault_lookalike");
     }
 
     #[test]

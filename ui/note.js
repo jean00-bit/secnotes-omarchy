@@ -21,6 +21,10 @@
   let ultimoSalvo = 0;      // time of our last save, to ignore our own folder events
   let falhouAoFechar = false;
   let emVoo = false;        // a save is in flight
+  // Hash of the version the editor shows (from the last read it applied, or its last save).
+  // Sent with every save as the expected version: a read that was not applied never counts.
+  let base = null;
+  let recarga = null;       // reload scheduled for after the 2 s own-save window
   const editor = $('editor');
 
   function faixa(msg) {
@@ -58,10 +62,29 @@
     s.addRange(r);
   }
 
+  function agendarRecarga(ms) {
+    clearTimeout(recarga);
+    recarga = setTimeout(() => {
+      recarga = null;
+      if (!dirty && !emVoo && timer === null) carregar(false);
+    }, ms);
+  }
+
   async function carregar(inicial) {
     try {
       const n = await invoke('ler_nota', { file });
-      if (!inicial && (dirty || emVoo || timer !== null || Date.now() - ultimoSalvo < 2000)) return;
+      if (!inicial) {
+        if (n.hash === base) return; // nothing new (usually our own save)
+        // Unsaved edits: keep them. The next save still sends the old base, so the backend
+        // writes a conflict copy instead of overwriting the version we did not show.
+        if (dirty || emVoo || timer !== null) return;
+        // Right after our own save: try again once the window is over.
+        const espera = 2000 - (Date.now() - ultimoSalvo);
+        if (espera > 0) {
+          agendarRecarga(espera + 50);
+          return;
+        }
+      }
       aplicarCor(n.cor);
       // n.html comes from the backend, which sanitized it after decrypting.
       if (editor.innerHTML !== n.html) {
@@ -69,7 +92,12 @@
         editor.innerHTML = n.html;
         if (tinhaFoco && !inicial) cursorNoFim();
       }
-      if (inicial) cursorNoFim();
+      base = n.hash;
+      if (inicial) {
+        // Editable only now: typing before the first load would be dropped.
+        editor.contentEditable = 'true';
+        cursorNoFim();
+      }
       carregada = true;
       if (inicial) faixa('');
     } catch (e) {
@@ -94,8 +122,9 @@
       dirty = false; // typing during the save marks it dirty again
       emVoo = true;
       try {
-        const r = await invoke('salvar_nota', { file, id, cor, html });
+        const r = await invoke('salvar_nota', { file, id, cor, html, base });
         ultimoSalvo = Date.now();
+        base = r.hash;
         if (r.file !== file) file = r.file;
         if (r.conflito) faixa(MSG_CONFLITO);
         else if ($('faixa').textContent !== MSG_CONFLITO) faixa('');
@@ -159,7 +188,12 @@
 
   $('b-nova').addEventListener('click', () => invoke('nova_nota').catch((e) => faixa(String(e))));
   $('b-lista').addEventListener('click', () => invoke('abrir_lista').catch((e) => faixa(String(e))));
-  $('b-fechar').addEventListener('click', () => janela.close());
+  // Only the × removes the note from the set reopened at the next unlock; any other close
+  // (Super+W, shutdown/logout closing every window, lock) keeps it.
+  $('b-fechar').addEventListener('click', async () => {
+    await invoke('fechar_pelo_x', { sim: true }).catch(() => {});
+    janela.close();
+  });
   $('alca').addEventListener('mousedown', (ev) => {
     ev.preventDefault();
     janela.startResizeDragging('SouthEast').catch(() => {});
@@ -172,6 +206,7 @@
     if (err && err !== 'Bloqueado' && !falhouAoFechar) {
       falhouAoFechar = true;
       ev.preventDefault();
+      invoke('fechar_pelo_x', { sim: false }).catch(() => {});
       faixa(err + ' Feche de novo para descartar.');
     }
   });

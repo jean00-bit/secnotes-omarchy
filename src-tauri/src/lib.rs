@@ -25,6 +25,7 @@ pub fn run() {
             app::nova_nota,
             app::abrir_nota,
             app::excluir_nota,
+            app::fechar_pelo_x,
             app::abrir_lista,
             app::bloquear,
         ])
