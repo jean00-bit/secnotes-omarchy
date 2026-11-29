@@ -2,7 +2,7 @@
 // editor.js (shared with the list cards); this file wires the window's buttons and events.
 (() => {
   'use strict';
-  const invoke = window.NotasIpc.invoke;
+  const { invoke } = window.__TAURI__.core;
   const { listen, emit } = window.__TAURI__.event;
   const janela = window.__TAURI__.window.getCurrentWindow();
   const $ = (id) => document.getElementById(id);

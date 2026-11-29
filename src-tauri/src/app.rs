@@ -31,6 +31,8 @@ pub const EV_NOTAS_MUDARAM: &str = "notas-mudaram";
 pub const EV_CONFLITO: &str = "nota-salva-conflito";
 pub const EV_SALVAR_AGORA: &str = "salvar-agora";
 pub const EV_SALVO: &str = "salvo";
+/// Note windows opened or closed: the list refreshes its "aberta" flags.
+pub const EV_JANELAS_MUDARAM: &str = "janelas-mudaram";
 
 const MSG_BLOQUEADO: &str = "Bloqueado";
 const MSG_ALTERADA: &str = "Esta nota foi alterada em outro PC. Abra-a de novo antes de excluir.";
@@ -452,6 +454,7 @@ fn open_note_window(app: &AppHandle, file: &str, id: &str) -> Result<(), String>
         .build()
         .map_err(|_| "Não foi possível abrir a nota".to_string())?;
     st(app).janelas.insert(label, file.to_string());
+    let _ = app.emit(EV_JANELAS_MUDARAM, ());
     spawn_placement(app.clone(), file.to_string());
     Ok(())
 }
@@ -567,6 +570,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if changed {
         persist_local(app);
     }
+    let _ = app.emit(EV_JANELAS_MUDARAM, ());
 }
 
 pub fn on_run_event(app: &AppHandle, event: RunEvent) {
@@ -720,6 +724,11 @@ pub fn do_lock(app: &AppHandle) {
         s.locking = true;
         s.janelas.keys().cloned().collect()
     };
+    // The list saves its dirty cards on salvar-agora too, so it is flushed before it closes.
+    let mut labels = labels;
+    if app.get_webview_window(LIST_LABEL).is_some() {
+        labels.push(LIST_LABEL.to_string());
+    }
     sync_geometries(app);
     flush_notes(app, &labels, FLUSH_TIMEOUT);
     let unlock_ok = open_unlock(app).is_ok();

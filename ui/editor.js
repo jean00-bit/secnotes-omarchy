@@ -3,7 +3,7 @@
 // Also criarMarcador(): the colored dot with its inline color popover.
 (() => {
   'use strict';
-  const invoke = window.NotasIpc.invoke;
+  const { invoke } = window.__TAURI__.core;
 
   const CORES = ['verde', 'amarelo', 'vermelho', 'azul'];
   const NOMES = { verde: 'Verde', amarelo: 'Amarelo', vermelho: 'Vermelho', azul: 'Azul' };
@@ -145,7 +145,7 @@
     // Reload after another window or the list changed the note. Skipped while this editor
     // has edits of its own (its save then carries the old base, so the backend keeps both).
     function recarregar() {
-      if (dirty || emVoo || timer !== null || destruido) return Promise.resolve(false);
+      if (!carregada || dirty || emVoo || timer !== null || destruido) return Promise.resolve(false);
       return carregar(false);
     }
 
@@ -220,6 +220,7 @@
     const paleta = document.createElement('div');
     paleta.className = 'paleta';
     paleta.hidden = true;
+    let habilitado = true;
 
     const itens = {};
     for (const c of CORES) {
@@ -230,7 +231,7 @@
       b.addEventListener('mousedown', (ev) => ev.preventDefault()); // keep the editor selection
       b.addEventListener('click', () => {
         fechar();
-        onEscolher(c);
+        if (habilitado) onEscolher(c);
       });
       paleta.appendChild(b);
       itens[c] = b;
@@ -244,7 +245,17 @@
 
     botao.addEventListener('mousedown', (ev) => ev.preventDefault());
     botao.addEventListener('click', () => {
+      if (!habilitado) return;
       if (paleta.hidden) {
+        // Fixed position under (or above) the dot, so the list's scroll area cannot clip it.
+        const r = botao.getBoundingClientRect();
+        const largura = 92;
+        const altura = 30;
+        const esquerda = Math.max(4, Math.min(r.left - 6, window.innerWidth - largura - 4));
+        const abaixo = r.bottom + 6;
+        const topo = abaixo + altura > window.innerHeight ? r.top - altura - 6 : abaixo;
+        paleta.style.left = esquerda + 'px';
+        paleta.style.top = Math.max(4, topo) + 'px';
         paleta.hidden = false;
         abertos.add(popover);
       } else {
@@ -258,6 +269,11 @@
     return {
       el: wrap,
       fechar,
+      setHabilitado(b) {
+        habilitado = !!b;
+        botao.disabled = !habilitado;
+        if (!habilitado) fechar();
+      },
       setCor(c) {
         const cor = CORES.includes(c) ? c : 'amarelo';
         botao.className = 'marcador m-' + cor;

@@ -111,7 +111,7 @@ pub(crate) fn next_emit(last: &Tema, read: Option<Tema>) -> Option<Tema> {
 }
 
 #[tauri::command]
-pub fn tema() -> Tema {
+pub async fn tema() -> Tema {
     load_tema()
 }
 

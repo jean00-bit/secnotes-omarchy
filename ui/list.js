@@ -2,7 +2,7 @@
 // (editor.js). Cards are kept alive across refreshes; a card being edited is never rebuilt.
 (() => {
   'use strict';
-  const invoke = window.NotasIpc.invoke;
+  const { invoke } = window.__TAURI__.core;
   const { listen, emit } = window.__TAURI__.event;
   const janela = window.__TAURI__.window.getCurrentWindow();
   const $ = (id) => document.getElementById(id);
@@ -87,7 +87,9 @@
     const nao = botao('btn-claro', 'Cancelar', 'Cancelar');
     confirmar.append(sim, nao);
 
-    const marcador = criarMarcador({ onEscolher: (c) => card.ed.definirCor(c) });
+    // A read-only (aberta) card cannot change color: its save would carry a stale base.
+    const marcador = criarMarcador({ onEscolher: (c) => { if (!card.aberta) card.ed.definirCor(c); } });
+    marcador.setHabilitado(!n.aberta);
     const data_ = el('span', 'data');
     const tag = el('span', 'tag', 'aberta');
     tag.hidden = true;
@@ -204,6 +206,7 @@
       card.aberta = !!n.aberta;
       if (card.aberta && card.ed.dirty) card.ed.salvar(); // flush before going read-only
       card.ed.setEditavel(!card.aberta);
+      card.marcador.setHabilitado(!card.aberta);
     }
     // Keeps the text current (also read-only cards); skipped while the card is being typed in.
     if (document.activeElement !== card.corpo) card.ed.recarregar();
@@ -323,14 +326,23 @@
     await emit('salvo', { label: janela.label });
   });
 
+  // Closing the list (Super+W, compositor) saves the dirty cards first. If a save fails the
+  // window stays open once, so the text is not lost silently; a second close discards.
+  let falhouAoFechar = false;
+  janela.onCloseRequested(async (ev) => {
+    const erros = (await Promise.all(cartoes.map((c) => c.ed.salvar()))).filter(Boolean);
+    if (erros.length && !falhouAoFechar) {
+      falhouAoFechar = true;
+      ev.preventDefault();
+      erroGeral(erros[0] + ' Feche de novo para descartar.');
+    }
+  }).catch(() => {});
+
   listen('notas-mudaram', recarregar);
   listen('nota-salva-conflito', recarregar);
-  // The backend sends no event when a floating note opens or closes, so the "aberta" flags
-  // are refreshed on focus and, while a card shows "aberta", every 2 s.
+  // Note windows opening or closing change the "aberta" flags; the backend says so.
+  listen('janelas-mudaram', recarregar);
   janela.onFocusChanged(({ payload }) => { if (payload) recarregar(); }).catch(() => {});
-  setInterval(() => {
-    if (ultimo.notas.some((n) => n.aberta)) recarregar();
-  }, 2000);
 
   recarregar();
 })();

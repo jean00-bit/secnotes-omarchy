@@ -24,7 +24,7 @@ Data: 2026-11-29. Baseado no teste do Jean com a versão 2d404a2.
   - Fonte: a monoespaçada do sistema (JetBrainsMono Nerd Font no Omarchy).
   - Visual Omarchy: cantos retos ou pouco arredondados, borda fina na cor `accent` na janela ativa e nada de gradiente.
 - **Marcador de cor:** uma bolinha ● (ou uma faixa vertical à esquerda do cartão) na cor fixa da nota.
-  - As cores são fixas e não vêm do tema, porque no tema atual o "yellow" é vermelho: vermelho `#e05252`, amarelo `#e6c229`, verde `#4caf50`, azul `#3b82f6`.
+  - As cores são fixas e não vêm do tema, porque no tema atual o "yellow" é vermelho: vermelho `#ff3b30`, amarelo `#ffd60a`, verde `#34c759`, azul `#0a84ff`.
   - Clicar no marcador abre as 4 opções de cor, tanto na nota quanto no cartão.
 - **Lista:**
   - Cabeçalho: `+`, ícone de cadeado e ⚙.

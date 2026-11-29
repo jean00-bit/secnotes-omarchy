@@ -1,22 +1,12 @@
-// Shared base for the windows: the Omarchy palette as CSS variables on :root, the window
-// focus class, and the IPC queue (window.NotasIpc.invoke) used by the list and note windows.
+// Shared base for the windows: the Omarchy palette as CSS variables on :root and the window
+// focus class.
 // The backend sends every theme key already checked (per-key fallback); the fallback here
 // only covers a failed call, so a window never renders without colors.
 (() => {
   'use strict';
-  const { invoke: invocar } = window.__TAURI__.core;
+  const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
   const janela = window.__TAURI__.window.getCurrentWindow();
-
-  // One IPC call at a time per window. Several calls in flight at startup (the theme plus the
-  // list or note loads) left the unlock window stuck, so the windows never overlap calls.
-  let fila = Promise.resolve();
-  function invoke(cmd, args) {
-    const p = fila.then(() => invocar(cmd, args));
-    fila = p.then(() => {}, () => {});
-    return p;
-  }
-  window.NotasIpc = { invoke };
 
   const PADRAO = {
     background: '#121212',
@@ -53,8 +43,9 @@
     document.body.classList.toggle('ativa', ativa);
   }
 
-  // Read after the page's own first call was sent (see the note on the queue above).
   aplicar(PADRAO);
+  // On load, not during parsing: an IPC call issued while the page parses stalled the
+  // unlock page's own first call (see the task 2 fix report).
   window.addEventListener('load', () => invoke('tema').then(aplicar, () => {}));
   listen('tema-mudou', (ev) => aplicar(ev.payload));
   janela.onFocusChanged(({ payload }) => marcarFoco(payload)).catch(() => {});

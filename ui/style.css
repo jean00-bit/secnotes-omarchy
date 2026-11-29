@@ -35,10 +35,10 @@ button {
 [hidden] { display: none !important; }
 
 /* Marker colors (fixed). Used by the dot and by the popover items. */
-.m-vermelho { background-color: #e05252; }
-.m-amarelo { background-color: #e6c229; }
-.m-verde { background-color: #4caf50; }
-.m-azul { background-color: #3b82f6; }
+.m-vermelho { background-color: #ff3b30; }
+.m-amarelo { background-color: #ffd60a; }
+.m-verde { background-color: #34c759; }
+.m-azul { background-color: #0a84ff; }
 
 /* Buttons: square-ish, 1px muted border, accent on hover and focus. */
 .btn, .btn-claro, .btn-perigo, .btn-icone, .acao {
@@ -90,10 +90,9 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   border-radius: 50%;
 }
 .marcador-wrap > .marcador:hover { transform: scale(1.15); }
+.marcador:disabled { cursor: default; transform: none; }
 .paleta {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: -6px;
+  position: fixed;
   z-index: 10;
   display: flex;
   gap: 6px;
@@ -211,7 +210,6 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   padding: 6px 8px 7px;
 }
 .card:focus-within { border-color: var(--accent); }
-.card.aberta { opacity: .8; }
 .card .topo {
   display: flex;
   align-items: center;
@@ -311,7 +309,7 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   cursor: grab;
 }
 .barra-topo .meio { flex: 1; height: 100%; }
-.barra-topo button {
+.barra-topo > button {
   border: 0;
   background: none;
   width: 24px;
@@ -322,7 +320,7 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   padding: 0;
   color: var(--fg2);
 }
-.barra-topo button:hover { color: var(--fg); background: var(--sel); }
+.barra-topo > button:hover { color: var(--fg); background: var(--sel); }
 .barra-marcador { display: inline-flex; padding: 0 6px; }
 
 .faixa {
