@@ -8,6 +8,7 @@
   let ocupado = false;
 
   function mostrar(id) {
+    $('carregando').hidden = true;
     for (const v of views) $(v).hidden = v !== id;
   }
 
@@ -27,6 +28,7 @@
     try {
       estado = await invoke('estado_inicial');
     } catch (e) {
+      $('carregando').hidden = true;
       erro(String(e));
       return;
     }
