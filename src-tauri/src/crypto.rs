@@ -31,6 +31,14 @@ impl SecretKey {
         SecretKey { bytes }
     }
 
+    /// Builds a key from raw bytes (e.g. a decrypted master key). The
+    /// by-value copy is zeroized here; callers must zeroize their own source.
+    pub fn from_bytes(mut bytes: [u8; 32]) -> SecretKey {
+        let key = SecretKey::new(bytes);
+        bytes.zeroize();
+        key
+    }
+
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.bytes
     }
@@ -59,7 +67,18 @@ impl std::fmt::Debug for SecretKey {
 }
 
 pub fn derive_key(password: &str, salt: &[u8; 16]) -> Result<SecretKey, CryptoError> {
-    let params = Params::new(65536, 3, 1, Some(32)).map_err(|_| CryptoError::Kdf)?;
+    derive_key_with(password, salt, 65536, 3, 1)
+}
+
+/// Argon2id with explicit parameters (memory in KiB, iterations, lanes).
+pub fn derive_key_with(
+    password: &str,
+    salt: &[u8; 16],
+    m_kib: u32,
+    t: u32,
+    p: u32,
+) -> Result<SecretKey, CryptoError> {
+    let params = Params::new(m_kib, t, p, Some(32)).map_err(|_| CryptoError::Kdf)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut out = [0u8; 32];
     let res = argon.hash_password_into(password.as_bytes(), salt, &mut out);

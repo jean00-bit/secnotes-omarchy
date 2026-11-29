@@ -1,6 +1,7 @@
 pub mod crypto;
 pub mod note;
 pub mod sanitize;
+pub mod vault;
 
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
