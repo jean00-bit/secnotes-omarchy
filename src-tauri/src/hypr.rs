@@ -1,7 +1,7 @@
 //! Hyprland integration via `hyprctl` (args only, never a shell string).
 use crate::local::Geometry;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
 pub const NOTE_TITLE_PREFIX: &str = "notas-seguras-nota-";
@@ -78,7 +78,7 @@ pub(crate) fn valid_address(a: &str) -> bool {
 }
 
 pub(crate) fn valid_workspace(w: &str) -> bool {
-    !w.is_empty() && !w.chars().any(|c| c == '"' || c == '\\' || c.is_control())
+    !w.is_empty() && !w.chars().any(|c| c == '"' || c == '\\' || c == ',' || c.is_control())
 }
 
 pub(crate) fn lua_workspace_cmd(a: &str, ws: &str) -> String {
@@ -114,26 +114,54 @@ fn dispatch_ok(arg: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Lua dispatcher first, classic one if it fails.
-fn dispatch(lua: &str, classic: &str) {
-    if !dispatch_ok(lua) {
-        let _ = dispatch_ok(classic);
+/// Lua dispatcher first, classic one if it fails. True if either succeeded.
+fn dispatch(lua: &str, classic: &str) -> bool {
+    dispatch_ok(lua) || dispatch_ok(classic)
+}
+
+/// Names of the workspaces that currently exist, from `hyprctl -j workspaces`.
+pub fn parse_workspace_names(workspaces_json: &str) -> HashSet<String> {
+    match serde_json::from_str::<Value>(workspaces_json) {
+        Ok(Value::Array(a)) => a.iter().filter_map(|w| w["name"].as_str().map(String::from)).collect(),
+        _ => HashSet::new(),
     }
 }
 
-pub fn place_window(address: &str, g: &Geometry) {
+pub(crate) fn valid_monitor(m: &str) -> bool {
+    !m.is_empty() && !m.chars().any(|c| matches!(c, '"' | '\\' | ',' | ' ') || c.is_control())
+}
+
+pub(crate) fn classic_ws_to_monitor_cmd(ws: &str, monitor: &str) -> String {
+    format!("moveworkspacetomonitor {ws} {monitor}")
+}
+
+/// Restores workspace, position and size. True if every dispatch succeeded.
+/// x/y are global layout coordinates, the same space `hyprctl clients` `at` reports,
+/// which `movewindowpixel exact` and Lua `window.move` expect.
+pub fn place_window(address: &str, g: &Geometry) -> bool {
     if !valid_address(address) || !valid_workspace(&g.workspace) {
-        return;
+        return false;
     }
-    dispatch(&lua_workspace_cmd(address, &g.workspace), &classic_workspace_cmd(address, &g.workspace));
-    dispatch(&lua_move_cmd(address, g.x, g.y), &classic_move_cmd(address, g.x, g.y));
-    dispatch(&lua_resize_cmd(address, g.w, g.h), &classic_resize_cmd(address, g.w, g.h));
+    // A workspace that no longer exists would be created on the wrong monitor.
+    let ws_missing = !g.workspace.starts_with("special:")
+        && hyprctl_json(&["workspaces"]).is_some_and(|j| !parse_workspace_names(&j).contains(&g.workspace));
+    let mut ok = dispatch(&lua_workspace_cmd(address, &g.workspace), &classic_workspace_cmd(address, &g.workspace));
+    if ws_missing && valid_monitor(&g.monitor) {
+        let connected = hyprctl_json(&["monitors"])
+            .is_some_and(|j| parse_monitor_names(&j).values().any(|n| *n == g.monitor));
+        if connected {
+            let _ = dispatch_ok(&classic_ws_to_monitor_cmd(&g.workspace, &g.monitor));
+        }
+    }
+    ok &= dispatch(&lua_move_cmd(address, g.x, g.y), &classic_move_cmd(address, g.x, g.y));
+    if g.w > 0 && g.h > 0 {
+        ok &= dispatch(&lua_resize_cmd(address, g.w, g.h), &classic_resize_cmd(address, g.w, g.h));
+    }
+    ok
 }
 
-pub fn focus_window(address: &str) {
-    if valid_address(address) {
-        dispatch(&lua_focus_cmd(address), &classic_focus_cmd(address));
-    }
+pub fn focus_window(address: &str) -> bool {
+    valid_address(address) && dispatch(&lua_focus_cmd(address), &classic_focus_cmd(address))
 }
 
 pub fn hyprctl_json(args: &[&str]) -> Option<String> {
@@ -197,6 +225,18 @@ mod tests {
     }
 
     #[test]
+    fn workspace_names_and_monitor_cmd() {
+        let n = parse_workspace_names(r#"[{"id":1,"name":"1"},{"id":-98,"name":"special:minimized"}]"#);
+        assert!(n.contains("1") && n.contains("special:minimized") && n.len() == 2);
+        assert!(parse_workspace_names("x").is_empty());
+        assert_eq!(classic_ws_to_monitor_cmd("3", "eDP-1"), "moveworkspacetomonitor 3 eDP-1");
+        assert!(valid_monitor("eDP-1"));
+        for bad in ["", "a b", "a,b", "a\"b", "a\\b", "a\nb"] {
+            assert!(!valid_monitor(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn validation_rejects_bad_input() {
         assert!(valid_address("0x55fff0a6cc10"));
         for bad in ["", "0x", "55ff", "0xZZ", "0x1\" ", "0X1A", "0x1;rm"] {
@@ -204,7 +244,7 @@ mod tests {
         }
         assert!(valid_workspace("special:minimized"));
         assert!(valid_workspace("3"));
-        for bad in ["", "a\"b", "a\\b", "a\nb"] {
+        for bad in ["", "a\"b", "a\\b", "a\nb", "a,b"] {
             assert!(!valid_workspace(bad), "{bad:?}");
         }
     }

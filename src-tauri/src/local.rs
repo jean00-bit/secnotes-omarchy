@@ -31,20 +31,29 @@ pub fn local_path() -> PathBuf {
     base.join("notas-seguras").join("local.json")
 }
 
+/// Missing or corrupt file -> default (corrupt is kept as `.bad`). Any other read error
+/// (e.g. permission denied) is logged to stderr and also yields the default; callers that
+/// must not overwrite an unreadable file should use `load_local_from` and check the error.
 pub fn load_local() -> LocalState {
-    load_local_from(&local_path())
+    load_local_from(&local_path()).unwrap_or_else(|e| {
+        eprintln!("notas-seguras: não foi possível ler local.json: {}", e.kind());
+        LocalState::default()
+    })
 }
 
 pub fn save_local(s: &LocalState) -> io::Result<()> {
     save_local_to(&local_path(), s)
 }
 
-pub(crate) fn load_local_from(path: &Path) -> LocalState {
+/// NotFound -> Ok(default); parse error -> renamed to `.bad`, Ok(default);
+/// other read errors -> Err (file untouched).
+pub(crate) fn load_local_from(path: &Path) -> io::Result<LocalState> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
-        Err(_) => return LocalState::default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(LocalState::default()),
+        Err(e) => return Err(e),
     };
-    match serde_json::from_slice(&bytes) {
+    Ok(match serde_json::from_slice(&bytes) {
         Ok(s) => s,
         Err(_) => {
             let mut bad = path.as_os_str().to_owned();
@@ -52,7 +61,7 @@ pub(crate) fn load_local_from(path: &Path) -> LocalState {
             let _ = fs::rename(path, PathBuf::from(bad));
             LocalState::default()
         }
-    }
+    })
 }
 
 pub(crate) fn save_local_to(path: &Path, s: &LocalState) -> io::Result<()> {
@@ -82,7 +91,7 @@ mod tests {
         s.pasta = Some(PathBuf::from("/x/y"));
         s.abertas.insert("a".repeat(32), g());
         save_local_to(&p, &s).unwrap();
-        let back = load_local_from(&p);
+        let back = load_local_from(&p).unwrap();
         assert_eq!(back.pasta, s.pasta);
         assert_eq!(back.abertas, s.abertas);
         use std::os::unix::fs::PermissionsExt;
@@ -93,7 +102,7 @@ mod tests {
     #[test]
     fn load_local_missing_is_default() {
         let d = tempfile::tempdir().unwrap();
-        let s = load_local_from(&d.path().join("local.json"));
+        let s = load_local_from(&d.path().join("local.json")).unwrap();
         assert!(s.pasta.is_none() && s.abertas.is_empty());
     }
 
@@ -102,7 +111,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("local.json");
         fs::write(&p, b"{not json").unwrap();
-        let s = load_local_from(&p);
+        let s = load_local_from(&p).unwrap();
         assert!(s.pasta.is_none() && s.abertas.is_empty());
         assert!(!p.exists());
         assert_eq!(fs::read(d.path().join("local.json.bad")).unwrap(), b"{not json");
