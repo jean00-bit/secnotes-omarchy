@@ -1,8 +1,9 @@
 # Sec Notes
 
 Notas adesivas (post-its) para o Omarchy, com o texto criptografado no disco.
-Cada nota é uma janela flutuante, com 4 cores (verde, amarelo, vermelho e azul)
-e formatação simples: negrito, itálico, sublinhado, riscado e lista.
+O visual segue o tema atual do Omarchy (e muda junto quando você troca de
+tema). Cada nota tem um marcador ● de cor viva (vermelho, amarelo, verde ou
+azul) e formatação simples: negrito, itálico, sublinhado, riscado e lista.
 
 - As notas ficam numa pasta escolhida por você, como arquivos `.note`
   criptografados (XChaCha20-Poly1305). A senha passa pelo Argon2id e nunca é
@@ -54,6 +55,9 @@ Opções: `./install.sh --sem-compilar` usa o binário já compilado e
 ./uninstall.sh --tudo   # também apaga ~/.config/sec-notes/local.json
 ```
 
+Com `--tudo`, ele também apaga o `~/.config/notas-seguras/local.json` da versão
+antiga, se ainda existir.
+
 Nenhum dos dois apaga as notas nem o cofre: no fim ele mostra onde está a
 pasta das notas.
 
@@ -62,17 +66,22 @@ pasta das notas.
 - **Super+N** abre o programa ou, se ele já estiver aberto, traz a lista para
   frente.
 - Na primeira vez, escolha a pasta das notas e crie a senha (duas vezes).
-- Na nota: `+` cria outra nota, as bolinhas trocam a cor, `☰` abre a lista e
-  `×` fecha a nota (não exclui). As notas abertas reabrem no mesmo lugar da
-  próxima vez; feche pelo `×` da nota para ela não reabrir (fechar pelo
-  Hyprland, com Super+W, ou desligar o PC mantém a nota na lista das que
-  reabrem). Arraste pela barra de cima para mover. Para mudar o tamanho, use
-  a alça `◢` no canto ou Super + botão direito do mouse.
+- **Lista:** no topo, `+` cria uma nota, o cadeado bloqueia e `⚙` troca a
+  pasta das notas. Arraste a lista pelo topo; a alça `◢` no canto muda o
+  tamanho. Dá para escrever direto nos cartões da lista.
+- **Cartão:** o marcador ● mostra a cor; clique nele para trocar. `↗` solta a
+  nota na tela como janela flutuante; enquanto ela estiver solta, o cartão
+  fica marcado "aberta" e só para leitura. A lixeira exclui (pede
+  confirmação; se a nota mudou em outro PC, nada é excluído).
+- **Nota solta:** arraste pela barra de cima; para mudar o tamanho, use a alça
+  `◢` ou Super + botão direito do mouse. Na barra: ● troca a cor, `+` cria
+  outra nota, `☰` abre a lista e `×` fecha (não exclui). Notas soltas reabrem
+  no mesmo lugar da próxima vez; feche pelo `×` para ela não reabrir (Super+W
+  ou desligar o PC mantém a nota entre as que reabrem).
 - A nota salva sozinha cerca de 1 segundo depois que você para de digitar, e
   ao fechar.
-- Para excluir, use a lixeira no cartão da lista. Se a nota estiver aberta,
-  ela é salva antes; se mudou em outro PC, nada é excluído e a janela fica
-  aberta.
+- Quando a tela do Omarchy bloqueia, as notas fecham e o programa pede a senha
+  de novo.
 
 ## Onde ficam os dados
 

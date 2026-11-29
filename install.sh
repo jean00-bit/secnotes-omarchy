@@ -98,9 +98,6 @@ if [ "$mode" != "--sem-compilar" ]; then
 fi
 [ -x target/release/sec-notes ] || { err "target/release/sec-notes não existe; rode sem --sem-compilar."; exit 1; }
 
-old="$(remove_files "$OLD_NAME")"
-[ "$old" -eq 0 ] || say "==> Instalação antiga (notas-seguras) removida: $old arquivo(s)"
-
 say "==> Instalando o programa em $BIN_DIR/$NAME"
 mkdir -p "$BIN_DIR"
 # Copy to a temporary name and rename over the old binary, so a running instance keeps its
@@ -113,6 +110,10 @@ say "==> Instalando o ícone e o atalho do launcher"
 install_icons
 mkdir -p "$APP_DIR"
 install -m 0644 packaging/sec-notes.desktop "$APP_DIR/$NAME.desktop"
+
+# Only now that the new files are in place: remove the old notas-seguras install.
+old="$(remove_files "$OLD_NAME")"
+[ "$old" -eq 0 ] || say "==> Instalação antiga (notas-seguras) removida: $old arquivo(s)"
 refresh_caches
 
 if [ ! -f "$BINDINGS" ]; then
