@@ -8,11 +8,12 @@
 use serde::Serialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+#[cfg(not(windows))]
+use {std::thread, std::time::Duration, tauri::{AppHandle, Emitter}};
+use tauri::WebviewWindow;
 
 pub const EV_TEMA_MUDOU: &str = "tema-mudou";
+#[cfg(not(windows))]
 const POLL: Duration = Duration::from_secs(2);
 
 /// Colors of the current Omarchy theme; field names match the `colors.toml` keys.
@@ -110,13 +111,34 @@ pub(crate) fn next_emit(last: &Tema, read: Option<Tema>) -> Option<Tema> {
     read.filter(|now| now != last)
 }
 
+#[cfg(windows)]
+pub fn windows_theme(theme: tauri::Theme) -> Tema {
+    if theme != tauri::Theme::Light {
+        return Tema::default();
+    }
+    Tema {
+        mode: "light".into(),
+        background: "#f5f5f5".into(),
+        foreground: "#202020".into(),
+        accent: "#005fb8".into(),
+        lighter_background: "#ffffff".into(),
+        muted: "#d0d0d0".into(),
+        selection: "#cde4fa".into(),
+        light_foreground: "#535353".into(),
+    }
+}
+
 #[tauri::command]
-pub async fn tema() -> Tema {
-    load_tema()
+pub async fn tema(_window: WebviewWindow) -> Tema {
+    #[cfg(windows)]
+    { windows_theme(_window.theme().unwrap_or(tauri::Theme::Dark)) }
+    #[cfg(not(windows))]
+    { load_tema() }
 }
 
 /// Emits `tema-mudou` (payload `Tema`) to all windows whenever the theme changes. Runs for
 /// the whole app lifetime, not tied to unlock.
+#[cfg(not(windows))]
 pub fn spawn_watch(app: AppHandle) {
     thread::spawn(move || {
         let path = theme_path();

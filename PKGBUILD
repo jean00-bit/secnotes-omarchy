@@ -1,5 +1,5 @@
 pkgname=sec-notes
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc='Notas adesivas criptografadas para Omarchy'
 arch=('x86_64')

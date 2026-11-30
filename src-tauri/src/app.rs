@@ -4,7 +4,9 @@
 //! scanning the folder, writing `local.json` or waiting for the UI, and never across an
 //! `.await` (every command does its work inside `spawn_blocking`).
 use crate::crypto::SecretKey;
-use crate::hypr::{self, LIST_TITLE, NOTE_TITLE_PREFIX};
+use crate::hypr::{LIST_TITLE, NOTE_TITLE_PREFIX};
+#[cfg(not(windows))]
+use crate::hypr;
 use crate::local::{self, Geometry, LocalState};
 use crate::note::{new_note_id, Color, Note};
 use crate::sanitize::{preview_text, sanitize_html};
@@ -13,8 +15,9 @@ use crate::vault::{self, FolderState};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(not(windows))]
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -43,7 +46,9 @@ const MSG_INTERNO: &str = "Erro interno";
 const LOCK_POLL: Duration = Duration::from_secs(2);
 const GEOMETRY_POLL: Duration = Duration::from_secs(3);
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
+#[cfg(not(windows))]
 const PLACE_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(not(windows))]
 const PLACE_STEP: Duration = Duration::from_millis(100);
 /// `store::scan`/`store::read` refuse files over 1 MiB; keep the plaintext JSON well under it.
 const MAX_NOTE_JSON: usize = 1024 * 1024 - 4096;
@@ -326,6 +331,7 @@ fn st(app: &AppHandle) -> MutexGuard<'_, AppState> {
     lock_ignoring_poison(&app.state::<Shared>().inner().state)
 }
 
+#[cfg(not(windows))]
 fn data_base_dir() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
@@ -334,10 +340,16 @@ fn data_base_dir() -> PathBuf {
         .join("sec-notes")
 }
 
+#[cfg(windows)]
+fn data_base_dir() -> PathBuf {
+    std::env::temp_dir().join("sec-notes")
+}
+
 /// `$XDG_RUNTIME_DIR/sec-notes/<pid>` (tmpfs). Also removes directories left by runs
 /// that were killed (their pid no longer exists).
 fn prepare_data_dir() -> PathBuf {
     let base = data_base_dir();
+    #[cfg(not(windows))]
     if let Ok(rd) = std::fs::read_dir(&base) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -347,7 +359,7 @@ fn prepare_data_dir() -> PathBuf {
         }
     }
     let dir = base.join(std::process::id().to_string());
-    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir) {
+    if let Err(e) = local::create_private_dir(&dir) {
         eprintln!("sec-notes: não foi possível criar o diretório temporário do webview ({})", e.kind());
     }
     dir
@@ -411,6 +423,7 @@ fn builder<'a>(app: &'a AppHandle, label: &str, url: &str) -> tauri::Result<Webv
     }
 }
 
+#[cfg(not(windows))]
 fn hypr_address(title: &str) -> Option<String> {
     let clients = hypr::hyprctl_json(&["clients"])?;
     hypr::parse_clients(&clients, &HashMap::new(), title)
@@ -419,13 +432,14 @@ fn hypr_address(title: &str) -> Option<String> {
         .map(|(_, a, _)| a)
 }
 
-fn bring_to_front(w: &WebviewWindow, title: &str) {
+fn bring_to_front(w: &WebviewWindow, _title: &str) {
     let _ = w.show();
     let _ = w.unminimize();
-    let focused = hypr_address(title).is_some_and(|a| hypr::focus_window(&a));
-    if !focused {
-        let _ = w.set_focus();
+    #[cfg(not(windows))]
+    if hypr_address(_title).is_some_and(|a| hypr::focus_window(&a)) {
+        return;
     }
+    let _ = w.set_focus();
 }
 
 pub fn open_unlock(app: &AppHandle) -> Result<(), String> {
@@ -453,7 +467,7 @@ fn open_list(app: &AppHandle) -> Result<(), String> {
         .and_then(|b| {
             b.title(LIST_TITLE)
                 .inner_size(380.0, 560.0)
-                .decorations(false)
+                .decorations(cfg!(windows))
                 .build()
         })
         .map(|_| ())
@@ -482,7 +496,7 @@ fn open_note_window(app: &AppHandle, file: &str, id: &str) -> Result<(), String>
         .and_then(|b| {
             b.title(note_title(file))
                 .inner_size(300.0, 300.0)
-                .decorations(false)
+                .decorations(cfg!(windows))
                 .build()
         })
         .map_err(|_| "Não foi possível abrir a nota".to_string())?;
@@ -495,6 +509,7 @@ fn open_note_window(app: &AppHandle, file: &str, id: &str) -> Result<(), String>
 /// Waits (up to 2 s) for Hyprland to report the new window, then restores the saved geometry.
 /// A note with no saved geometry goes beside the list window, or stays where Hyprland put it
 /// when the list cannot be found. Its geometry is then recorded.
+#[cfg(not(windows))]
 fn spawn_placement(app: AppHandle, file: String) {
     thread::spawn(move || {
         let title = note_title(&file);
@@ -548,6 +563,7 @@ fn spawn_placement(app: AppHandle, file: String) {
 /// Where a note of `note_wh` goes when it has no saved geometry: beside the list window, on the
 /// list's monitor and workspace. None if the list or its monitor is not visible to hyprctl, or
 /// the list sits in a special (hidden) workspace.
+#[cfg(not(windows))]
 fn beside_list_target(note_wh: (i32, i32)) -> Option<Geometry> {
     let clients = hypr::hyprctl_json(&["clients"])?;
     let monitors = hypr::hyprctl_json(&["monitors"])?;
@@ -564,6 +580,7 @@ fn beside_list_target(note_wh: (i32, i32)) -> Option<Geometry> {
 }
 
 /// Reads `hyprctl clients` and saves changed geometry of open notes.
+#[cfg(not(windows))]
 fn sync_geometries(app: &AppHandle) {
     let Some(clients) = hypr::hyprctl_json(&["clients"]) else { return };
     let names = hypr::hyprctl_json(&["monitors"]).map(|j| hypr::parse_monitor_names(&j)).unwrap_or_default();
@@ -581,7 +598,87 @@ fn sync_geometries(app: &AppHandle) {
     }
 }
 
+#[cfg(windows)]
+fn windows_geometry(window: &WebviewWindow) -> Option<Geometry> {
+    if window.is_minimized().ok()? || window.is_maximized().ok()? {
+        return None;
+    }
+    let position = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    Some(Geometry {
+        workspace: String::new(),
+        monitor: String::new(),
+        x: position.x,
+        y: position.y,
+        w: i32::try_from(size.width).ok()?,
+        h: i32::try_from(size.height).ok()?,
+    })
+}
+
+#[cfg(windows)]
+fn spawn_placement(app: AppHandle, file: String) {
+    let Some((_, window)) = window_for_file(&app, &file) else { return };
+    let saved = st(&app).local.abertas.get(&file_key(&file)).cloned();
+    let monitors = window.available_monitors().unwrap_or_default();
+    if let Some(g) = saved.filter(|g| {
+        g.w > 0 && g.h > 0 && monitors.iter().any(|m| {
+            let p = m.position();
+            let size = m.size();
+            i64::from(g.x) >= i64::from(p.x)
+                && i64::from(g.x) + 32 <= i64::from(p.x) + i64::from(size.width)
+                && i64::from(g.y) >= i64::from(p.y)
+                && i64::from(g.y) + 32 <= i64::from(p.y) + i64::from(size.height)
+        })
+    }) {
+        let _ = window.set_size(tauri::PhysicalSize::new(g.w as u32, g.h as u32));
+        let _ = window.set_position(tauri::PhysicalPosition::new(g.x, g.y));
+    } else if let (Some(list), Some(note)) = (app.get_webview_window(LIST_LABEL), windows_geometry(&window)) {
+        if let (Some(g), Ok(Some(monitor))) = (windows_geometry(&list), list.current_monitor()) {
+            let p = monitor.position();
+            let size = monitor.size();
+            let (x, y) = beside_list(
+                (g.x, g.y, g.w, g.h), (note.w, note.h),
+                (p.x, p.y, size.width as i32, size.height as i32),
+            );
+            let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+    }
+    sync_geometries(&app);
+}
+
+#[cfg(windows)]
+fn sync_geometries(app: &AppHandle) {
+    let windows = st(app).janelas.clone();
+    let measured: Vec<_> = windows.into_iter().filter_map(|(label, file)| {
+        let window = app.get_webview_window(&label)?;
+        let geometry = windows_geometry(&window)?;
+        Some((label, file, geometry))
+    }).collect();
+    let changed = {
+        let mut s = st(app);
+        if s.key.is_none() { return }
+        let mut changed = false;
+        for (label, file, geometry) in measured {
+            if s.janelas.get(&label) != Some(&file) { continue }
+            let key = file_key(&file);
+            if geometry_changed(s.local.abertas.get(&key), &geometry) {
+                s.local.abertas.insert(key, geometry);
+                changed = true;
+            }
+        }
+        changed
+    };
+    if changed {
+        persist_local(app);
+    }
+}
+
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    #[cfg(windows)]
+    if let WindowEvent::ThemeChanged(theme) = event {
+        let _ = window.emit(crate::theme::EV_TEMA_MUDOU, crate::theme::windows_theme(*theme));
+    }
+
     if !matches!(event, WindowEvent::Destroyed) || !window.label().starts_with(NOTE_LABEL_PREFIX) {
         return;
     }
@@ -707,7 +804,10 @@ fn spawn_pollers(app: &AppHandle, gen: u64) {
             if !alive(&a, gen) {
                 return;
             }
+            #[cfg(not(windows))]
             let now = hypr::hyprctl_json(&["monitors"]).and_then(|j| hypr::parse_locked(&j));
+            #[cfg(windows)]
+            let now = crate::windows::session_locked();
             if lock_transition(prev, now) {
                 do_lock(&a);
                 return;
