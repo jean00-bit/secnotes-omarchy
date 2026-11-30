@@ -7,6 +7,8 @@ pub mod sanitize;
 pub mod store;
 pub mod theme;
 pub mod vault;
+#[cfg(windows)]
+mod windows;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -61,6 +63,7 @@ pub fn run() {
         .on_window_event(app::on_window_event)
         .setup(|app| {
             app::init_data_dir(app.handle());
+            #[cfg(not(windows))]
             theme::spawn_watch(app.handle().clone());
             app::open_unlock(app.handle()).map_err(std::io::Error::other)?;
             if let Err(error) = install_tray(app) {

@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -28,6 +27,14 @@ const DIR_NAME: &str = "sec-notes";
 const OLD_DIR_NAME: &str = "notas-seguras";
 const FILE_NAME: &str = "local.json";
 
+#[cfg(windows)]
+fn config_base() -> PathBuf {
+    std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|v| PathBuf::from(v).join("AppData/Roaming")))
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+#[cfg(not(windows))]
 fn config_base() -> PathBuf {
     match std::env::var_os("XDG_CONFIG_HOME") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
@@ -64,7 +71,7 @@ pub(crate) fn migrate_config(old_dir: &Path, new_dir: &Path) -> io::Result<bool>
     if fs::symlink_metadata(new_dir).is_err() && fs::rename(old_dir, new_dir).is_ok() {
         return Ok(true);
     }
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(new_dir)?;
+    create_private_dir(new_dir)?;
     if fs::rename(&old_file, &new_file).is_err() {
         let bytes = fs::read(&old_file)?;
         crate::vault::write_atomic(new_dir, FILE_NAME, &bytes)?;
@@ -107,13 +114,24 @@ pub(crate) fn load_local_from(path: &Path) -> io::Result<LocalState> {
     })
 }
 
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
 pub(crate) fn save_local_to(path: &Path, s: &LocalState) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("sem diretório"))?;
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| io::Error::other("nome inválido"))?;
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    create_private_dir(dir)?;
     let json = serde_json::to_vec_pretty(s).map_err(io::Error::other)?;
     crate::vault::write_atomic(dir, name, &json)
 }
@@ -137,9 +155,12 @@ mod tests {
         let back = load_local_from(&p).unwrap();
         assert_eq!(back.pasta, s.pasta);
         assert_eq!(back.abertas, s.abertas);
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(p.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(fs::metadata(p.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
     }
 
     const OLD_JSON: &[u8] = b"{\n  \"pasta\": \"/mnt/drive/notas\",\n  \"abertas\": {}\n}";

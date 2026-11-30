@@ -1,7 +1,9 @@
 use crate::crypto::{self, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
+#[cfg(not(windows))]
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 use zeroize::Zeroize;
@@ -248,11 +250,22 @@ pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
         OsRng.fill_bytes(&mut rnd);
     }
     let tmp = write_tmp(dir, &format!(".{name}.{}.tmp", hex::encode(rnd)), bytes)?;
-    let res = fs::rename(&tmp, dir.join(name)).and_then(|_| File::open(dir)?.sync_all());
+    let res = publish_replace(&tmp, &dir.join(name), dir);
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     res
+}
+
+#[cfg(not(windows))]
+fn publish_replace(tmp: &Path, dest: &Path, dir: &Path) -> io::Result<()> {
+    fs::rename(tmp, dest)?;
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(windows)]
+fn publish_replace(tmp: &Path, dest: &Path, _dir: &Path) -> io::Result<()> {
+    crate::windows::move_file(tmp, dest, true)
 }
 
 /// Like `write_atomic` but never replaces an existing `name`: fails with
@@ -265,9 +278,14 @@ pub fn write_new_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> 
         OsRng.fill_bytes(&mut rnd);
     }
     let tmp = write_tmp(dir, &format!(".{name}.{}.tmp", hex::encode(rnd)), bytes)?;
-    let res = fs::hard_link(&tmp, dir.join(name));
-    let _ = fs::remove_file(&tmp);
-    match res {
+    publish_new(&tmp, dir, name, bytes)
+}
+
+#[cfg(not(windows))]
+fn publish_new(tmp: &Path, dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let result = fs::hard_link(tmp, dir.join(name));
+    let _ = fs::remove_file(tmp);
+    match result {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
         Err(_) => publish_create_new(dir, name, bytes)?,
@@ -275,8 +293,18 @@ pub fn write_new_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> 
     File::open(dir)?.sync_all()
 }
 
+#[cfg(windows)]
+fn publish_new(tmp: &Path, dir: &Path, name: &str, _bytes: &[u8]) -> io::Result<()> {
+    let result = crate::windows::move_file(tmp, &dir.join(name), false);
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
 /// Fallback publish: create the destination with O_EXCL and write it directly.
 /// A partial file we created is removed on failure.
+#[cfg(any(not(windows), test))]
 fn publish_create_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let dest = dir.join(name);
     let mut opts = OpenOptions::new();

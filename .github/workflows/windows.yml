@@ -1,0 +1,59 @@
+name: Sec Notes for Windows
+
+on:
+  push:
+    branches: [port/windows-11]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Test the vault and note format
+        run: cargo +stable test --release --locked --lib --features tauri/custom-protocol
+      - name: Build the Windows x64 installer
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: npx --yes @tauri-apps/cli@2.13.0 build --ci --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+      - name: Install, launch and uninstall
+        run: |
+          $installer = @(Get-ChildItem 'target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected one Windows installer' }
+          $destination = Join-Path $env:RUNNER_TEMP 'sec-notes-smoke'
+          $install = Start-Process $installer[0].FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exit code $($install.ExitCode)" }
+          $app = Start-Process (Join-Path $destination 'sec-notes.exe') -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(25)
+            do {
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+              if ($app.HasExited) { throw "Sec Notes exited with code $($app.ExitCode)" }
+            } until ($app.MainWindowHandle -ne 0 -or (Get-Date) -gt $deadline)
+            if ($app.MainWindowHandle -eq 0) { throw 'Sec Notes did not open its initial window' }
+            $app.CloseMainWindow() | Out-Null
+            if (-not $app.WaitForExit(10000)) { throw 'The initial window did not close cleanly' }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+          }
+          $uninstall = Start-Process (Join-Path $destination 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0 -or (Test-Path (Join-Path $destination 'sec-notes.exe'))) {
+            throw 'Uninstall failed'
+          }
+          $digest = (Get-FileHash $installer[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $($installer[0].Name)" | Set-Content -Encoding ascii "$($installer[0].FullName).sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sec-notes-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe*
+          if-no-files-found: error

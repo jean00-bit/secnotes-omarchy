@@ -56,6 +56,20 @@ rode `./uninstall.sh` antes de instalar o pacote. Isso evita que
 seu cofre e a pasta selecionada. Para persistir a regra flutuante, siga o
 passo do Hyprland acima após a migração.
 
+## Instalar no Windows 11 (x64)
+
+Nas Releases, baixe o arquivo do Windows terminado em `_x64-setup.exe`.
+Execute o instalador e abra **Sec Notes** no menu Iniciar. A instalação é por
+usuário. Se o WebView2 estiver ausente, o instalador usa a internet para
+obtê-lo.
+
+Você pode criar um cofre vazio ou escolher a pasta de um cofre do Omarchy
+com a senha mestra original. Mantenha juntos o `cofre.json` e os arquivos
+`.note`. As preferências ficam em `%APPDATA%\sec-notes`.
+
+Para desinstalar, use **Configurações → Aplicativos → Aplicativos instalados**.
+A pasta escolhida para o cofre fica separada do programa.
+
 ## Uso
 
 - Abra **Sec Notes** pelo launcher. Se o programa já estiver aberto, o launcher

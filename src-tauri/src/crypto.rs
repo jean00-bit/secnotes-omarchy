@@ -28,6 +28,10 @@ impl SecretKey {
             // Failure (e.g. RLIMIT_MEMLOCK) is non-fatal.
             let _ = libc::mlock(bytes.as_ptr() as *const libc::c_void, 32);
         }
+        #[cfg(windows)]
+        unsafe {
+            let _ = windows_sys::Win32::System::Memory::VirtualLock(bytes.as_ptr().cast(), bytes.len());
+        }
         SecretKey { bytes }
     }
 
@@ -56,6 +60,10 @@ impl Drop for SecretKey {
         #[cfg(target_os = "linux")]
         unsafe {
             let _ = libc::munlock(self.bytes.as_ptr() as *const libc::c_void, 32);
+        }
+        #[cfg(windows)]
+        unsafe {
+            let _ = windows_sys::Win32::System::Memory::VirtualUnlock(self.bytes.as_ptr().cast(), self.bytes.len());
         }
     }
 }
