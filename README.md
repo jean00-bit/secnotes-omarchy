@@ -1,5 +1,7 @@
 # Sec Notes
 
+<img src="ui/unlock-logo.png" alt="Logo do Sec Notes" width="96" height="96">
+
 Notas adesivas (post-its) para o Omarchy, com o texto criptografado no disco.
 O visual segue o tema atual do Omarchy (e muda junto quando você troca de
 tema). Cada nota tem um marcador ● de cor viva (vermelho, amarelo, verde ou
