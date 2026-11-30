@@ -37,7 +37,7 @@
    * opts: el (contenteditable element), file, id, cor, editavel (bool, default true),
    * focarAoCarregar (bool), onCor(cor), onSalvo(conflito: bool), onErro(msg).
    * Returns { iniciar, recarregar, salvar, marcar, definirCor, setEditavel, destruir,
-   * get file, get id, get cor, get dirty, get carregada }.
+   * get file, get id, get cor, get hash, get dirty, get carregada }.
    */
   function criarEditor(opts) {
     const editor = opts.el;
@@ -201,6 +201,7 @@
       get file() { return file; },
       get id() { return id; },
       get cor() { return cor; },
+      get hash() { return base; },
       get dirty() { return dirty || emVoo || timer !== null; },
       get carregada() { return carregada; },
     };
@@ -260,14 +261,13 @@
       if (paleta.hidden) {
         // Fixed position under (or above) the dot, so the list's scroll area cannot clip it.
         const r = botao.getBoundingClientRect();
-        const largura = 92;
-        const altura = 30;
+        paleta.hidden = false;
+        const { offsetWidth: largura, offsetHeight: altura } = paleta;
         const esquerda = Math.max(4, Math.min(r.left - 6, window.innerWidth - largura - 4));
         const abaixo = r.bottom + 6;
         const topo = abaixo + altura > window.innerHeight ? r.top - altura - 6 : abaixo;
         paleta.style.left = esquerda + 'px';
         paleta.style.top = Math.max(4, topo) + 'px';
-        paleta.hidden = false;
         abertos.add(popover);
       } else {
         fechar();

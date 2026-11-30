@@ -67,18 +67,12 @@
 
   $('b-nova').addEventListener('click', () => invoke('nova_nota').catch((e) => faixa(String(e))));
   $('b-lista').addEventListener('click', () => invoke('abrir_lista').catch((e) => faixa(String(e))));
-  // Only the × removes the note from the set reopened at the next unlock; any other close
-  // (Super+W, shutdown/logout closing every window, lock) keeps it.
-  $('b-fechar').addEventListener('click', async () => {
-    await invoke('fechar_pelo_x', { sim: true }).catch(() => {});
-    janela.close();
-  });
   $('alca').addEventListener('mousedown', (ev) => {
     ev.preventDefault();
     janela.startResizeDragging('SouthEast').catch(() => {});
   });
 
-  // Close (× or the compositor): save first. If the save fails, keep the window open once
+  // On a system close request, save first. If the save fails, keep the window open once
   // so the text is not lost silently; a second close discards.
   janela.onCloseRequested(async (ev) => {
     const err = await comLimite(ed.salvar(), LIMITE_FECHAR_MS, 'Tempo esgotado ao salvar.');
@@ -89,7 +83,6 @@
     if (!falhouAoFechar) {
       falhouAoFechar = true;
       ev.preventDefault();
-      invoke('fechar_pelo_x', { sim: false }).catch(() => {});
       faixa(err + ' Feche de novo para descartar.');
     }
   });

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Instala ou atualiza o Sec Notes no Omarchy: binário, ícones, atalho no launcher e o bloco
-# de regras/atalho no bindings.lua do Hyprland. Pode rodar quantas vezes quiser.
+# de regras no bindings.lua do Hyprland. Pode rodar quantas vezes quiser.
 #
 #   ./install.sh                  compila e instala
 #   ./install.sh --sem-compilar   instala o binário já compilado (target/release/sec-notes)
@@ -15,19 +15,7 @@ cd "$(dirname "$0")"
 . packaging/comum.sh
 
 # The Wayland class is the binary name (GTK prgname from argv[0]), not the bundle id.
-# float = true (not the floating-window tag): Omarchy's tag also forces 875x600,
-# which would override the 300x300 notes and the 380x560 list.
-# border_size = 1: a hairline contour instead of Omarchy's 2 px window border.
-# The GTK folder picker opens at about 1230x950, taller than a 768 px screen, which hides
-# its "Abrir" button; give it a size that fits and centre it.
-BLOCK="$(cat <<'LUA'
--- sec-notes: begin
-o.window("^(sec-notes)$", { float = true, border_size = 1 })
-o.window({ class = "^(sec-notes)$", title = "^(Escolha a pasta das notas)$" }, { center = true, size = { 800, 560 } })
-o.bind("SUPER + N", "Sec Notes", { launch = "sec-notes" })
--- sec-notes: end
-LUA
-)"
+BLOCK="$(cat packaging/hyprland.lua)"
 export BLOCK
 
 # Writes the bindings file with the old notas-seguras block gone and the sec-notes block in
@@ -48,9 +36,9 @@ update_bindings() {
   fi
   remove_old_backups
   if write_bindings "$new"; then
-    say "==> Atalho Super+N e regras gravados em $BINDINGS (cópia anterior: $(basename "$BACKUP"))"
+    say "==> Regras de janela gravadas em $BINDINGS (cópia anterior: $(basename "$BACKUP"))"
   else
-    say "==> Atalho Super+N e regras já estavam em $BINDINGS"
+    say "==> Regras de janela já estavam em $BINDINGS"
   fi
 }
 
@@ -132,7 +120,7 @@ old="$(remove_files "$OLD_NAME")"
 refresh_caches
 
 if [ ! -f "$BINDINGS" ]; then
-  say "Aviso: $BINDINGS não existe; pulei a regra e o atalho do Hyprland." >&2
+  say "Aviso: $BINDINGS não existe; pulei as regras do Hyprland." >&2
   exit 0
 fi
 update_bindings
@@ -152,4 +140,4 @@ elif [ -n "${NS_BINDINGS:-}" ]; then
   say "    (NS_BINDINGS definido: hyprctl reload não foi chamado)"
 fi
 
-say "Pronto. Abra o Sec Notes com Super+N ou pelo launcher."
+say "Pronto. Abra o Sec Notes pelo launcher."

@@ -14,6 +14,40 @@
   let ultimo = { notas: [], ilegiveis: 0, pasta_indisponivel: false };
   let recarregando = false;
   let deNovo = false;
+  let primeiraLeitura = true;
+  const porElemento = new WeakMap();
+  const visibilidade = new IntersectionObserver((entradas) => {
+    for (const entrada of entradas) {
+      const card = porElemento.get(entrada.target);
+      if (!card) continue;
+      card.visivel = entrada.isIntersecting;
+      if (card.visivel) atualizarCorpo(card);
+    }
+  }, { root: $('notas') });
+
+  async function atualizarCorpo(card) {
+    if (!card.visivel || card.emLeitura || document.activeElement === card.corpo ||
+        card.ed.dirty || card.ed.hash === card.hash) return;
+    const hash = card.hash;
+    card.emLeitura = true;
+    try {
+      if (await card.ed.recarregar()) {
+        card.marcador.setHabilitado(!card.aberta && card.ed.carregada);
+        card.atualizarVazio();
+      }
+    } finally {
+      card.emLeitura = false;
+    }
+    if (card.hash !== hash) atualizarCorpo(card);
+  }
+
+  function removerCartao(card) {
+    visibilidade.unobserve(card.el);
+    porElemento.delete(card.el);
+    card.visivel = false;
+    card.ed.destruir();
+    card.el.remove();
+  }
 
   const dois = (n) => String(n).padStart(2, '0');
   function data(ms) {
@@ -90,7 +124,7 @@
 
     // A read-only (aberta) card cannot change color: its save would carry a stale base.
     const marcador = criarMarcador({ onEscolher: (c) => { if (!card.aberta) card.ed.definirCor(c); } });
-    marcador.setHabilitado(!n.aberta);
+    marcador.setHabilitado(false);
     const data_ = el('span', 'data');
     const tag = el('span', 'tag', 'aberta');
     tag.hidden = true;
@@ -117,6 +151,9 @@
       tag,
       badge,
       aberta: !!n.aberta,
+      visivel: false,
+      emLeitura: false,
+      hash: n.hash,
       ed: null,
       setAviso(msg) {
         aviso.hidden = !msg;
@@ -139,12 +176,13 @@
       onErro: (msg) => card.setAviso(msg),
     });
     marcador.setCor(n.cor);
-    card.ed.iniciar().then(() => card.atualizarVazio());
+    porElemento.set(c, card);
+    visibilidade.observe(c);
 
     corpo.addEventListener('input', () => card.atualizarVazio());
     corpo.addEventListener('blur', () => {
       card.atualizarVazio();
-      card.ed.recarregar(); // pick up changes made while this card had focus
+      atualizarCorpo(card); // pick up changes made while this card had focus
     });
     // Ctrl+B / Ctrl+I / Ctrl+U, as in the floating note.
     const atalhos = { b: 'bold', i: 'italic', u: 'underline' };
@@ -182,10 +220,9 @@
       }
       try {
         await invoke('excluir_nota', { file: card.ed.file });
-        card.ed.destruir();
+        removerCartao(card);
         const i = cartoes.indexOf(card);
         if (i >= 0) cartoes.splice(i, 1);
-        c.remove();
       } catch (e) {
         // Usually "alterada em outro PC": the reload below refreshes the hash, so the user
         // sees the newer text and can confirm again.
@@ -199,6 +236,12 @@
   }
 
   function atualizarCartao(card, n) {
+    card.hash = n.hash;
+    if (!card.ed.carregada) {
+      card.corpo.textContent = n.preview;
+      card.marcador.setCor(n.cor);
+      card.atualizarVazio();
+    }
     card.data.textContent = data(n.editada_em);
     card.badge.hidden = !n.conflito;
     card.tag.hidden = !n.aberta;
@@ -207,11 +250,9 @@
       card.aberta = !!n.aberta;
       if (card.aberta && card.ed.dirty) card.ed.salvar(); // flush before going read-only
       card.ed.setEditavel(!card.aberta);
-      card.marcador.setHabilitado(!card.aberta);
+      card.marcador.setHabilitado(!card.aberta && card.ed.carregada);
     }
-    // Keeps the text current (also read-only cards); skipped while the card is being typed in.
-    if (document.activeElement !== card.corpo) card.ed.recarregar();
-    card.atualizarVazio();
+    atualizarCorpo(card);
   }
 
   // Keeps existing cards in place while one is being edited; a new card goes before the next
@@ -238,8 +279,7 @@
       const c = cartoes[i];
       // A card with edits of its own stays until they are saved.
       if (!noLista.has(c.ed.file) && !c.ed.dirty) {
-        c.ed.destruir();
-        c.el.remove();
+        removerCartao(c);
         cartoes.splice(i, 1);
       }
     }
@@ -281,6 +321,7 @@
       } while (deNovo);
     } finally {
       recarregando = false;
+      primeiraLeitura = false;
     }
   }
 
@@ -348,7 +389,7 @@
   listen('nota-salva-conflito', recarregar);
   // Note windows opening or closing change the "aberta" flags; the backend says so.
   listen('janelas-mudaram', recarregar);
-  janela.onFocusChanged(({ payload }) => { if (payload) recarregar(); }).catch(() => {});
+  janela.onFocusChanged(({ payload }) => { if (payload && !primeiraLeitura) recarregar(); }).catch(() => {});
 
   recarregar();
 })();

@@ -5,6 +5,6 @@ Comment=Notas adesivas criptografadas
 Exec=sec-notes
 Icon=sec-notes
 Terminal=false
-Categories=Utility;Office;
+Categories=Utility;
 Keywords=notas;post-it;adesivas;criptografadas;
 StartupWMClass=sec-notes

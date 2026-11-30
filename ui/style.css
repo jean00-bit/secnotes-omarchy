@@ -82,11 +82,11 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
 /* ---------------------------------------------------------------- Marker */
 
 .marcador-wrap { position: relative; display: inline-flex; flex: none; }
-.marcador-wrap > .marcador {
-  width: 13px;
-  height: 13px;
+.marcador-wrap > .marcador, .paleta button {
+  width: 18px;
+  height: 18px;
   padding: 0;
-  border: 1px solid rgba(0, 0, 0, .45);
+  border: 1px solid rgba(0, 0, 0, .25);
   border-radius: 50%;
 }
 .marcador-wrap > .marcador:hover { transform: scale(1.15); }
@@ -102,13 +102,6 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   border-radius: var(--radius);
   white-space: nowrap;
 }
-.paleta button {
-  width: 14px;
-  height: 14px;
-  padding: 0;
-  border: 1px solid rgba(0, 0, 0, .45);
-  border-radius: 50%;
-}
 .paleta button.ativa { outline: 2px solid var(--fg); outline-offset: 1px; }
 
 /* ---------------------------------------------------------------- Unlock */
@@ -119,6 +112,24 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.page-unlock.desbloqueio main {
+  min-height: 100%;
+  justify-content: center;
+  align-items: center;
+}
+.page-unlock.desbloqueio #erro {
+  order: 1;
+  text-align: center;
+}
+.page-unlock #f-abrir {
+  width: min(100%, 240px);
+  gap: 20px;
+}
+.page-unlock .logo-desbloqueio {
+  align-self: center;
+  border-radius: var(--radius);
+  object-fit: contain;
 }
 .page-unlock h1 { margin: 0; font-size: 18px; font-weight: 600; color: var(--fg); }
 .page-unlock .erro { margin: 0; min-height: 0; font-weight: 600; }

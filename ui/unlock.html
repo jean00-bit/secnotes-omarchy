@@ -5,13 +5,11 @@
   <title>Sec Notes — desbloquear</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body class="page-unlock">
+<body class="page-unlock desbloqueio">
   <main>
-    <h1>Sec Notes</h1>
+    <h1 id="titulo" hidden>Sec Notes</h1>
     <p id="pasta" class="pasta" hidden></p>
     <p id="erro" class="erro" role="alert" hidden></p>
-    <!-- Visible until the first state arrives: the notes folder may be on a slow mount. -->
-    <p id="carregando" class="dica">Verificando a pasta das notas…</p>
 
     <!-- No folder chosen yet / folder missing -->
     <section id="v-escolher" hidden>
@@ -56,14 +54,10 @@
     </form>
 
     <!-- Existing vault -->
-    <form id="f-abrir" hidden>
-      <label>Senha
-        <input id="senha" type="password" autocomplete="off" spellcheck="false">
-      </label>
-      <div class="acoes">
-        <button id="b-abrir" class="btn" type="submit">Abrir</button>
-        <button class="btn-link b-outra" type="button">Escolher outra pasta</button>
-      </div>
+    <form id="f-abrir">
+      <img class="logo-desbloqueio" src="unlock-logo.png" alt="Sec Notes" width="96" height="96">
+      <input id="senha" type="password" aria-label="Senha" aria-describedby="erro"
+             placeholder="Senha" autocomplete="off" spellcheck="false" required disabled>
     </form>
 
   </main>

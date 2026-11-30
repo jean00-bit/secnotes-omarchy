@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -261,6 +262,8 @@ pub struct AppState {
     /// Last hash seen per file (scan, read or save). Used by `excluir_nota`.
     hashes: HashMap<String, Hash>,
     lidos: HashMap<String, Lido>,
+    /// One-use summaries from unlock, with the watcher flag that invalidates them.
+    primeira_lista: Option<(Lista, Arc<AtomicBool>)>,
     local: LocalState,
     local_writable: bool,
     watcher: Option<WatchHandle>,
@@ -644,9 +647,11 @@ pub fn on_second_instance(app: &AppHandle) {
 
 fn post_unlock(app: &AppHandle, dir: PathBuf, key: SecretKey) -> Result<(), String> {
     let key = Arc::new(key);
-    let scan = store::scan(&dir, &key);
+    let alterada = Arc::new(AtomicBool::new(false));
+    let sinal = Arc::clone(&alterada);
     let handle = app.clone();
     let watcher = match store::watch(&dir, move || {
+        sinal.store(true, Ordering::Release);
         let _ = handle.emit(EV_NOTAS_MUDARAM, ());
     }) {
         Ok(w) => Some(w),
@@ -655,7 +660,10 @@ fn post_unlock(app: &AppHandle, dir: PathBuf, key: SecretKey) -> Result<(), Stri
             None
         }
     };
-    let files: Vec<(String, String)> = scan.entries.iter().map(|e| (e.file.clone(), e.note.id.clone())).collect();
+    let scan = store::scan(&dir, &key);
+    let hashes = scan.entries.iter().map(|e| (e.file.clone(), e.hash)).collect();
+    let lista = Lista::from(scan);
+    let files: Vec<_> = lista.notas.iter().map(|n| (n.file.clone(), n.id.clone())).collect();
     let (gen, targets) = {
         let mut s = st(app);
         if s.key.is_some() {
@@ -664,7 +672,8 @@ fn post_unlock(app: &AppHandle, dir: PathBuf, key: SecretKey) -> Result<(), Stri
         }
         s.key = Some(key);
         s.dir = Some(dir);
-        s.hashes = scan.entries.iter().map(|e| (e.file.clone(), e.hash)).collect();
+        s.hashes = hashes;
+        s.primeira_lista = Some((lista, alterada));
         s.lidos.clear();
         s.janelas.clear();
         s.fechadas_pelo_x.clear();
@@ -752,6 +761,7 @@ pub fn do_lock(app: &AppHandle) {
             return;
         }
         s.locking = true;
+        s.primeira_lista = None;
         s.janelas.keys().cloned().collect()
     };
     // The list saves its dirty cards on salvar-agora too, so it is flushed before it closes.
@@ -880,6 +890,7 @@ pub struct NotaResumo {
     file: String,
     cor: Color,
     preview: String,
+    hash: String,
     editada_em: i64,
     conflito: bool,
     /// A note window for this file is open (the list shows it read-only).
@@ -894,36 +905,64 @@ pub struct Lista {
     pasta_indisponivel: bool,
 }
 
+impl From<store::ScanResult> for Lista {
+    fn from(scan: store::ScanResult) -> Self {
+        Self {
+            notas: scan.entries.into_iter().map(|e| NotaResumo {
+                aberta: false,
+                preview: preview_text(&e.note.html, 120),
+                hash: hex::encode(e.hash),
+                id: e.note.id,
+                file: e.file,
+                cor: e.note.cor,
+                editada_em: e.note.editada_em,
+                conflito: e.conflito,
+            }).collect(),
+            ilegiveis: scan.unreadable,
+            pasta_indisponivel: scan.pasta_indisponivel,
+        }
+    }
+}
+
+impl Lista {
+    fn atualizar_abertas(&mut self, state: &AppState) {
+        let abertas: HashSet<_> = state.janelas.values().collect();
+        for nota in &mut self.notas {
+            nota.aberta = abertas.contains(&nota.file);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn listar(app: AppHandle) -> Result<Lista, String> {
     blocking(move || {
         let (key, dir, gen) = unlocked(&app, false)?;
-        let r = store::scan(&dir, &key);
-        drop(key);
-        if !r.pasta_indisponivel {
+        {
             let mut s = st(&app);
-            if s.generation == gen {
-                s.hashes = r.entries.iter().map(|e| (e.file.clone(), e.hash)).collect();
+            if s.generation != gen || s.locking {
+                return Err(MSG_BLOQUEADO.into());
+            }
+            if let Some((mut lista, alterada)) = s.primeira_lista.take() {
+                if !alterada.load(Ordering::Acquire) {
+                    lista.atualizar_abertas(&s);
+                    return Ok(lista);
+                }
             }
         }
-        let abertas: HashSet<String> = st(&app).janelas.values().cloned().collect();
-        Ok(Lista {
-            notas: r
-                .entries
-                .into_iter()
-                .map(|e| NotaResumo {
-                    aberta: abertas.contains(&e.file),
-                    preview: preview_text(&e.note.html, 120),
-                    id: e.note.id,
-                    file: e.file,
-                    cor: e.note.cor,
-                    editada_em: e.note.editada_em,
-                    conflito: e.conflito,
-                })
-                .collect(),
-            ilegiveis: r.unreadable,
-            pasta_indisponivel: r.pasta_indisponivel,
-        })
+        let scan = store::scan(&dir, &key);
+        drop(key);
+        let hashes = (!scan.pasta_indisponivel)
+            .then(|| scan.entries.iter().map(|e| (e.file.clone(), e.hash)).collect());
+        let mut lista = Lista::from(scan);
+        let mut s = st(&app);
+        if s.generation != gen || s.locking {
+            return Err(MSG_BLOQUEADO.into());
+        }
+        if let Some(hashes) = hashes {
+            s.hashes = hashes;
+        }
+        lista.atualizar_abertas(&s);
+        Ok(lista)
     })
     .await
 }
@@ -1013,6 +1052,7 @@ pub async fn salvar_nota(
             if s.generation != gen {
                 return Ok(Salvo { file: new_file, conflito, hash: hex::encode(hash) });
             }
+            s.primeira_lista = None;
             s.hashes.insert(new_file.clone(), hash);
             s.lidos.insert(new_file.clone(), Lido { id: id.clone(), criada_em });
             let mut retitle = None;
@@ -1059,6 +1099,7 @@ pub async fn nova_nota(app: AppHandle) -> Result<(), String> {
             if s.generation != gen {
                 return Err(MSG_BLOQUEADO.into());
             }
+            s.primeira_lista = None;
             s.hashes.insert(file.clone(), hash);
             s.lidos.insert(file.clone(), Lido { id: note.id.clone(), criada_em: now });
         }
@@ -1109,6 +1150,7 @@ pub async fn excluir_nota(app: AppHandle, file: String) -> Result<(), String> {
         }
         {
             let mut s = st(&app);
+            s.primeira_lista = None;
             s.hashes.remove(&file);
             s.lidos.remove(&file);
             s.local.abertas.remove(&file_key(&file));

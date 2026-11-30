@@ -2,3 +2,10 @@ target/
 .superpowers/
 node_modules/
 src-tauri/gen/
+
+# Arch package build output
+/pkg/
+/src/
+*.pkg.tar.zst
+*.pkg.tar.zst.sig
+*.pkg.tar.zst.sha256

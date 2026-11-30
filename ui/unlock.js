@@ -8,8 +8,10 @@
   let ocupado = false;
 
   function mostrar(id) {
-    $('carregando').hidden = true;
     for (const v of views) $(v).hidden = v !== id;
+    const desbloqueio = id === 'f-abrir';
+    $('titulo').hidden = desbloqueio;
+    document.body.classList.toggle('desbloqueio', desbloqueio);
   }
 
   function erro(msg) {
@@ -28,7 +30,6 @@
     try {
       estado = await invoke('estado_inicial');
     } catch (e) {
-      $('carregando').hidden = true;
       erro(String(e));
       return;
     }
@@ -36,9 +37,10 @@
     $('faltando').hidden = true;
     switch (pasta_estado) {
       case 'has_vault':
-        mostrarPasta(pasta);
+        mostrarPasta(null);
         mostrar('f-abrir');
         $('senha').value = '';
+        $('senha').disabled = false;
         $('senha').focus();
         break;
       case 'empty':
@@ -83,14 +85,14 @@
     }
   }
 
-  // Runs a slow command (Argon2 takes about a second) with the button disabled.
-  async function executar(botao, texto, cmd, args, limpar) {
+  // Disable the submit control while Argon2 runs.
+  async function executar(controle, texto, cmd, args, limpar, atributo = 'textContent') {
     if (ocupado) return;
     ocupado = true;
     erro('');
-    const original = botao.textContent;
-    botao.disabled = true;
-    botao.textContent = texto;
+    const original = controle[atributo];
+    controle.disabled = true;
+    controle[atributo] = texto;
     try {
       await invoke(cmd, args);
       // Success: the backend opens the list and destroys this window.
@@ -104,9 +106,9 @@
         erro(msg);
       }
     } finally {
+      controle.disabled = false;
+      controle[atributo] = original;
       limpar();
-      botao.disabled = false;
-      botao.textContent = original;
       ocupado = false;
     }
   }
@@ -131,11 +133,10 @@
 
   $('f-abrir').addEventListener('submit', (ev) => {
     ev.preventDefault();
-    const senha = $('senha').value;
-    executar($('b-abrir'), 'Abrindo…', 'desbloquear', { senha }, () => {
-      $('senha').value = '';
-      $('senha').focus();
-    });
+    const campo = $('senha');
+    const senha = campo.value;
+    campo.value = '';
+    executar(campo, 'Abrindo…', 'desbloquear', { senha }, () => campo.focus(), 'placeholder');
   });
 
   carregar();

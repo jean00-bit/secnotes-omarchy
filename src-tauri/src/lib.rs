@@ -8,6 +8,33 @@ pub mod store;
 pub mod theme;
 pub mod vault;
 
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{App, Manager};
+
+fn install_tray(app: &App) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "tray-open", "Abrir Sec Notes", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray-quit", "Sair", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+
+    TrayIconBuilder::with_id("sec-notes")
+        .icon(tauri::include_image!("icons/tray.png"))
+        .menu(&menu)
+        .tooltip("Sec Notes")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray-open" => app::on_second_instance(app),
+            "tray-quit" => {
+                // Normal close requests give the editors a chance to save pending changes.
+                for window in app.webview_windows().values() {
+                    let _ = window.close();
+                }
+            }
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
+
 pub fn run() {
     let shared = app::Shared::init();
     tauri::Builder::default()
@@ -36,6 +63,9 @@ pub fn run() {
             app::init_data_dir(app.handle());
             theme::spawn_watch(app.handle().clone());
             app::open_unlock(app.handle()).map_err(std::io::Error::other)?;
+            if let Err(error) = install_tray(app) {
+                eprintln!("sec-notes: não foi possível criar o ícone da bandeja ({error})");
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

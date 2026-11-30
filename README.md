@@ -15,57 +15,49 @@ azul) e formatação simples: negrito, itálico, sublinhado, riscado e lista.
 > **Se você esquecer a senha, as notas não têm recuperação.** Não existe senha
 > mestra nem "esqueci minha senha".
 
-## Instalar / Atualizar / Desinstalar
+## Instalar no Omarchy / Arch Linux
 
-Precisa de Rust, do `cargo tauri` (`cargo install tauri-cli`) e do ImageMagick
-(`magick`, para os ícones).
-
-**Instalar ou atualizar** (o mesmo comando; pode rodar quantas vezes quiser):
+Instale o pacote `sec-notes-1.0.0-1-x86_64.pkg.tar.zst` pelo pacman:
 
 ```bash
-./install.sh
+sudo pacman -U ./sec-notes-1.0.0-1-x86_64.pkg.tar.zst
 ```
 
-Ele compila o programa e instala:
+Abra **Sec Notes** pelo launcher. O computador de destino precisa das
+dependências instaladas pelo pacman. Rust só é necessário para compilar.
 
-- o comando `~/.local/bin/sec-notes`;
-- o atalho do launcher `~/.local/share/applications/sec-notes.desktop`
-  (aparece como "Sec Notes") e o ícone em
-  `~/.local/share/icons/hicolor/<tamanho>/apps/sec-notes.png`;
-- no `~/.config/hypr/bindings.lua`, entre as linhas `-- sec-notes: begin` e
-  `-- sec-notes: end`, a regra que faz as janelas flutuarem e o atalho
-  **Super+N**. Antes de mudar o arquivo, ele guarda uma cópia em
-  `bindings.lua.bak.sec-notes` (sempre a mesma, sobrescrita). Depois roda
-  `hyprctl reload` e confere `hyprctl configerrors`; se houver erro, tira o
-  bloco de novo.
+Na primeira execução, escolha uma pasta:
 
-Se você tinha a versão antiga ("Notas Seguras"), o `install.sh` remove o
-comando, o atalho, os ícones e o bloco `-- notas-seguras` antigos, e apaga os
-backups `bindings.lua.bak.<número>` que ele mesmo tinha criado. Na primeira
-vez que abrir, o programa move `~/.config/notas-seguras` para
-`~/.config/sec-notes`. Feche a versão antiga antes de abrir a nova.
+- **Cofre novo:** escolha uma pasta vazia e crie a senha mestra.
+- **Cofre existente:** disponibilize a pasta inteira, com `cofre.json` e os
+  arquivos `.note`, e digite a senha mestra original. Se a pasta for
+  sincronizada, espere a sincronização terminar antes de escolhê-la.
 
-Opções: `./install.sh --sem-compilar` usa o binário já compilado e
-`./install.sh --only-bindings` só atualiza o bloco no `bindings.lua`.
+O pacote contém o programa, os ícones e a entrada do launcher. A seleção da
+pasta ocorre no aplicativo. Para janelas flutuantes no Omarchy, copie a
+regra de `/usr/share/doc/sec-notes/hyprland.lua` para seu
+`~/.config/hypr/bindings.lua` e confira com `hyprctl reload` e
+`hyprctl configerrors`. Se já houver um bloco `sec-notes`, substitua esse bloco.
 
-**Desinstalar:**
+**Desinstalar:** execute `sudo pacman -R sec-notes`. O cofre e as
+preferências do usuário ficam disponíveis para uma reinstalação.
 
-```bash
-./uninstall.sh          # tira o programa, o atalho, os ícones e o bloco do Hyprland
-./uninstall.sh --tudo   # também apaga ~/.config/sec-notes/local.json
-```
+### Compilar e empacotar
 
-Com `--tudo`, ele também apaga o `~/.config/notas-seguras/local.json` da versão
-antiga, se ainda existir.
+Na raiz do repositório, rode `makepkg --syncdeps`. Para compilar sem
+empacotar, rode `cargo build --release --locked --bin sec-notes --features
+tauri/custom-protocol`.
 
-Nenhum dos dois apaga as notas nem o cofre: no fim ele mostra onde está a
-pasta das notas.
+Se o app foi instalado anteriormente com `./install.sh`, feche o programa e
+rode `./uninstall.sh` antes de instalar o pacote. Isso evita que
+`~/.local/bin/sec-notes` tenha prioridade sobre a versão do pacman e preserva
+seu cofre e a pasta selecionada. Para persistir a regra flutuante, siga o
+passo do Hyprland acima após a migração.
 
 ## Uso
 
-- **Super+N** abre o programa ou, se ele já estiver aberto, traz a lista para
-  frente.
-- Na primeira vez, escolha a pasta das notas e crie a senha (duas vezes).
+- Abra **Sec Notes** pelo launcher. Se o programa já estiver aberto, o launcher
+  traz a lista para frente.
 - **Lista:** no topo, `+` cria uma nota, o cadeado bloqueia e `⚙` troca a
   pasta das notas. Arraste a lista pelo topo; a alça `◢` no canto muda o
   tamanho. Dá para escrever direto nos cartões da lista.
@@ -75,9 +67,8 @@ pasta das notas.
   confirmação; se a nota mudou em outro PC, nada é excluído).
 - **Nota solta:** arraste pela barra de cima; para mudar o tamanho, use a alça
   `◢` ou Super + botão direito do mouse. Na barra: ● troca a cor, `+` cria
-  outra nota, `☰` abre a lista e `×` fecha (não exclui). Notas soltas reabrem
-  no mesmo lugar da próxima vez; feche pelo `×` para ela não reabrir (Super+W
-  ou desligar o PC mantém a nota entre as que reabrem).
+  outra nota e `☰` abre a lista. Use o fechamento da janela do sistema.
+  Notas soltas fechadas pelo sistema reabrem no mesmo lugar ao desbloquear.
 - A nota salva sozinha cerca de 1 segundo depois que você para de digitar, e
   ao fechar.
 - Quando a tela do Omarchy bloqueia, as notas fecham e o programa pede a senha
