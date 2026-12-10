@@ -24,10 +24,15 @@ sublinhado, riscado e lista.
 | Sistema | Versão | Download |
 |---|---|---|
 | Omarchy / Arch Linux (x86_64) | 1.2.0 | [Release `v1.2.0`](https://github.com/jean00-bit/secnotes-omarchy/releases/tag/v1.2.0): `sec-notes-1.2.0-1-x86_64.pkg.tar.zst` |
-| Windows 11 (x64) | 1.2.0 | [Release `v1.2.0-windows`](https://github.com/jean00-bit/secnotes-omarchy/releases/tag/v1.2.0-windows): `Sec.Notes_1.2.0_x64-setup.exe` |
+| Windows 11 (x64) | 1.2.1 | [Release `v1.2.1-windows`](https://github.com/jean00-bit/secnotes-omarchy/releases/tag/v1.2.1-windows): `Sec.Notes_1.2.1_x64-setup.exe` |
 
 As duas versões usam o mesmo formato de cofre e de notas: a mesma pasta abre
 nos dois sistemas com a mesma senha.
+
+**Novidades da 1.2.1 (só Windows):**
+
+- O app não mostra mais um botão na barra de tarefas: fica só no ícone perto
+  do relógio. As janelas também não aparecem no Alt+Tab.
 
 **Novidades da 1.2.0:**
 
@@ -84,7 +89,7 @@ passo do Hyprland acima após a migração.
 
 ## Instalar no Windows 11 (x64)
 
-Baixe `Sec.Notes_1.2.0_x64-setup.exe` da release `v1.2.0-windows`.
+Baixe `Sec.Notes_1.2.1_x64-setup.exe` da release `v1.2.1-windows`.
 Se já tiver uma versão anterior, feche o Sec Notes pelo ícone perto do relógio
 e instale por cima. Execute o instalador e abra **Sec Notes** no menu Iniciar. A instalação é por
 usuário. Se o WebView2 estiver ausente, o instalador usa a internet para
