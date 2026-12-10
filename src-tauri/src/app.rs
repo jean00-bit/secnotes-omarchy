@@ -485,18 +485,24 @@ fn open_list(app: &AppHandle) -> Result<(), String> {
     }
     let b = builder(app, LIST_LABEL, "list.html").map_err(|_| "Não foi possível abrir a lista".to_string())?;
     let b = b.title(LIST_TITLE).inner_size(LIST_SIZE.0, LIST_SIZE.1).decorations(cfg!(windows));
-    // On Windows the list came up maximized, filling the screen. An explicit position and
-    // `maximized(false)` keep it a normal window of LIST_SIZE.
     #[cfg(windows)]
     let b = b.center().maximized(false);
     let _w = b.build().map_err(|_| "Não foi possível abrir a lista".to_string())?;
     #[cfg(windows)]
-    if _w.is_maximized().unwrap_or(false) {
-        let _ = _w.unmaximize();
-        let _ = _w.set_size(tauri::LogicalSize::new(LIST_SIZE.0, LIST_SIZE.1));
-        let _ = _w.center();
-    }
+    keep_normal(&_w, LIST_SIZE);
     Ok(())
+}
+
+/// On Windows the list and the notes came up maximized, filling the screen. They are built
+/// with an explicit position and `maximized(false)`; if one still starts maximized it is
+/// restored to `size` and centered.
+#[cfg(windows)]
+fn keep_normal(w: &WebviewWindow, size: (f64, f64)) {
+    if w.is_maximized().unwrap_or(false) {
+        let _ = w.unmaximize();
+        let _ = w.set_size(tauri::LogicalSize::new(size.0, size.1));
+        let _ = w.center();
+    }
 }
 
 fn window_for_file(app: &AppHandle, file: &str) -> Option<(String, WebviewWindow)> {
@@ -518,14 +524,15 @@ fn open_note_window(app: &AppHandle, file: &str, id: &str) -> Result<(), String>
         n += 1;
     }
     pre_place(app, file);
-    builder(app, &label, &note_url(file, id))
-        .and_then(|b| {
-            b.title(note_title(file))
-                .inner_size(NOTE_SIZE.0 as f64, NOTE_SIZE.1 as f64)
-                .decorations(cfg!(windows))
-                .build()
-        })
-        .map_err(|_| "Não foi possível abrir a nota".to_string())?;
+    let note_size = (NOTE_SIZE.0 as f64, NOTE_SIZE.1 as f64);
+    let b = builder(app, &label, &note_url(file, id)).map_err(|_| "Não foi possível abrir a nota".to_string())?;
+    let b = b.title(note_title(file)).inner_size(note_size.0, note_size.1).decorations(cfg!(windows));
+    // Centered first; spawn_placement then moves it beside the list.
+    #[cfg(windows)]
+    let b = b.center().maximized(false);
+    let _w = b.build().map_err(|_| "Não foi possível abrir a nota".to_string())?;
+    #[cfg(windows)]
+    keep_normal(&_w, note_size);
     st(app).janelas.insert(label, file.to_string());
     let _ = app.emit(EV_JANELAS_MUDARAM, ());
     spawn_placement(app.clone(), file.to_string());
