@@ -43,9 +43,9 @@
     document.body.classList.toggle('ativa', ativa);
   }
 
-  // Translucent look (style.css `.vidro`) only where the window itself is transparent: the
-  // backend makes it so everywhere but Windows.
-  if (!/Windows/i.test(navigator.userAgent)) document.documentElement.classList.add('vidro');
+  // Translucent look (style.css `.vidro`): the backend makes every window transparent, on
+  // Linux and on Windows.
+  document.documentElement.classList.add('vidro');
 
   // The backend injects the current theme before any page script runs (Linux), so the first
   // paint already has the right colors. Otherwise the fallback is applied now and the real

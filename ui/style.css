@@ -11,7 +11,7 @@
   --fg2: #8a8a8d;
   --erro: #e05252;
   --radius: 4px;
-  /* How much of each surface is painted. 100% = opaque (Windows); `.vidro` (Omarchy, where
+  /* How much of each surface is painted. 100% = opaque; `.vidro` (set by tema.js, where
      the window is transparent) lets the desktop show through. */
   --a-fundo: 100%;
   --a-painel: 100%;

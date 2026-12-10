@@ -421,7 +421,11 @@ fn builder<'a>(app: &'a AppHandle, label: &str, url: &str) -> tauri::Result<Webv
         // key the second window has no `tauri://` handler and shows "The URL can't be shown".
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        b.incognito(true).data_directory(data_dir(app).join(format!("w{n}")))
+        b.incognito(true)
+            .data_directory(data_dir(app).join(format!("w{n}")))
+            // Transparent surface, as on Linux: style.css `.vidro` paints translucent
+            // backgrounds and the desktop shows through (no blur behind it on Windows).
+            .transparent(true)
     };
     // Every window carries the app icon (icons/icon.png, embedded at build time). The dock
     // and the launcher find the app by the window class `sec-notes` (sec-notes.desktop).

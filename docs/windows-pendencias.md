@@ -50,6 +50,10 @@ Teste à mão:
 
 ## 2. Transparência no Windows (o que o usuário quer portar)
 
+**Feito, falta testar:** o bloco `#[cfg(windows)]` de `builder` já chama
+`.transparent(true)` e o `tema.js` põe a classe `vidro` em todos os
+sistemas. Ainda sem desfoque.
+
 No Linux, a transparência tem duas partes:
 
 1. `src-tauri/src/app.rs`, em `fn builder` (perto da linha 402). O bloco
