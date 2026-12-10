@@ -2,28 +2,54 @@
 
 <img src="ui/unlock-logo.png" alt="Logo do Sec Notes" width="96" height="96">
 
-Notas adesivas (post-its) para o Omarchy, com o texto criptografado no disco.
-O visual segue o tema atual do Omarchy (e muda junto quando você troca de
-tema). Cada nota tem um marcador ● de cor viva (vermelho, amarelo, verde ou
-azul) e formatação simples: negrito, itálico, sublinhado, riscado e lista.
+Notas adesivas (post-its) para o Omarchy e o Windows 11, com o texto
+criptografado no disco. As janelas são translúcidas e leves. No Omarchy, o
+visual segue o tema atual (e muda junto quando você troca de tema); no Windows,
+segue o modo claro ou escuro do sistema. Cada nota tem um marcador ● de cor viva
+(vermelho, amarelo, verde ou azul) e formatação simples: negrito, itálico,
+sublinhado, riscado e lista.
 
 - As notas ficam numa pasta escolhida por você, como arquivos `.note`
   criptografados (XChaCha20-Poly1305). A senha passa pelo Argon2id e nunca é
   gravada em lugar nenhum.
 - O programa não usa a internet.
-- Quando a tela do Omarchy bloqueia, as notas fecham e o programa pede a senha
-  de novo. O botão "Bloquear" na lista faz o mesmo.
+- Quando a tela do computador bloqueia, as notas fecham e o programa pede a
+  senha de novo. O botão "Bloquear" na lista faz o mesmo.
 
 > **Se você esquecer a senha, as notas não têm recuperação.** Não existe senha
 > mestra nem "esqueci minha senha".
 
+## Versões
+
+| Sistema | Versão | Download |
+|---|---|---|
+| Omarchy / Arch Linux (x86_64) | 1.2.0 | [Release `v1.2.0`](https://github.com/jean00-bit/secnotes-omarchy/releases/tag/v1.2.0): `sec-notes-1.2.0-1-x86_64.pkg.tar.zst` |
+| Windows 11 (x64) | 1.2.0 | [Release `v1.2.0-windows`](https://github.com/jean00-bit/secnotes-omarchy/releases/tag/v1.2.0-windows): `Sec.Notes_1.2.0_x64-setup.exe` |
+
+As duas versões usam o mesmo formato de cofre e de notas: a mesma pasta abre
+nos dois sistemas com a mesma senha.
+
+**Novidades da 1.2.0:**
+
+- Janelas translúcidas e visual mais leve.
+- Ao desbloquear, abre só a lista. Cada nota abre quando você pede, ao lado da
+  lista e na área de trabalho atual.
+- Notas que abririam no mesmo lugar ficam em cascata, sem se sobrepor (Omarchy).
+- Mais rápido: o tema já é aplicado quando a janela abre, a pasta de notas é
+  lida em paralelo e as janelas abrem mais rápido.
+- Windows: a lista e as notas abrem no tamanho certo, sem ocupar a tela inteira.
+
 ## Instalar no Omarchy / Arch Linux
 
-Instale o pacote `sec-notes-1.0.0-1-x86_64.pkg.tar.zst` pelo pacman:
+Baixe `sec-notes-1.2.0-1-x86_64.pkg.tar.zst` da release `v1.2.0` e instale pelo
+pacman:
 
 ```bash
-sudo pacman -U ./sec-notes-1.0.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./sec-notes-1.2.0-1-x86_64.pkg.tar.zst
 ```
+
+Outra opção é clonar o repositório e rodar `./install.sh`, que compila, instala
+em `~/.local` e já grava a regra do Hyprland (`./uninstall.sh` desfaz).
 
 Abra **Sec Notes** pelo launcher. O computador de destino precisa das
 dependências instaladas pelo pacman. Rust só é necessário para compilar.
@@ -58,8 +84,9 @@ passo do Hyprland acima após a migração.
 
 ## Instalar no Windows 11 (x64)
 
-Nas Releases, baixe o arquivo do Windows terminado em `_x64-setup.exe`.
-Execute o instalador e abra **Sec Notes** no menu Iniciar. A instalação é por
+Baixe `Sec.Notes_1.2.0_x64-setup.exe` da release `v1.2.0-windows`.
+Se já tiver uma versão anterior, feche o Sec Notes pelo ícone perto do relógio
+e instale por cima. Execute o instalador e abra **Sec Notes** no menu Iniciar. A instalação é por
 usuário. Se o WebView2 estiver ausente, o instalador usa a internet para
 obtê-lo.
 
@@ -83,20 +110,24 @@ A pasta escolhida para o cofre fica separada do programa.
   confirmação; se a nota mudou em outro PC, nada é excluído).
 - **Nota solta:** arraste pela barra de cima; para mudar o tamanho, use a alça
   `◢` ou Super + botão direito do mouse. Na barra: ● troca a cor, `+` cria
-  outra nota e `☰` abre a lista. Use o fechamento da janela do sistema.
-  Ao desbloquear, só a lista abre; cada nota abre quando você pede, ao lado da lista, na área de trabalho atual.
+  outra nota e `☰` abre a lista. Para fechar, use o fechamento da janela do
+  sistema: no Omarchy, Super+W ou o × da barra de título; no Windows, o × da
+  janela.
+- Ao desbloquear, só a lista abre. Cada nota abre quando você pede, ao lado da
+  lista e na área de trabalho atual; notas que cairiam no mesmo lugar ficam em
+  cascata.
 - A nota salva sozinha cerca de 1 segundo depois que você para de digitar, e
   ao fechar.
-- Quando a tela do Omarchy bloqueia, as notas fecham e o programa pede a senha
-  de novo.
+- Quando a tela do computador bloqueia, as notas fecham e o programa pede a
+  senha de novo.
 
 ## Onde ficam os dados
 
 | O quê | Onde |
 |---|---|
 | Notas (criptografadas) | a pasta que você escolheu: `cofre.json` + `*.note` |
-| Pasta escolhida, notas abertas e suas posições | `~/.config/sec-notes/local.json` (sem texto de nota) |
-| Dados temporários do navegador interno | `$XDG_RUNTIME_DIR/sec-notes/` (na memória; apagado ao sair) |
+| Pasta escolhida e posições das janelas | Omarchy: `~/.config/sec-notes/local.json`; Windows: `%APPDATA%\sec-notes` (sem texto de nota) |
+| Dados temporários do navegador interno | Omarchy: `$XDG_RUNTIME_DIR/sec-notes/` (na memória; apagado ao sair); Windows: pasta temporária do usuário |
 
 O `cofre.json` guarda a chave das notas cifrada pela sua senha. Sem ele, as
 notas não abrem: faça backup da pasta inteira.
