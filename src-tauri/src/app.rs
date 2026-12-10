@@ -457,6 +457,9 @@ fn builder<'a>(app: &'a AppHandle, label: &str, url: &str) -> tauri::Result<Webv
             // Transparent surface, as on Linux: style.css `.vidro` paints translucent
             // backgrounds and the desktop shows through (no blur behind it on Windows).
             .transparent(true)
+            // No taskbar button: the app lives in the tray icon only (this also leaves the
+            // windows out of Alt+Tab).
+            .skip_taskbar(true)
     };
     // Every window carries the app icon (icons/icon.png, embedded at build time). The dock
     // and the launcher find the app by the window class `sec-notes` (sec-notes.desktop).
