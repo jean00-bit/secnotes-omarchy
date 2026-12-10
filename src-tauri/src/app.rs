@@ -215,6 +215,35 @@ pub fn hash_for_delete(hashes: &HashMap<String, Hash>, file: &str) -> Result<Has
     hashes.get(file).copied().ok_or_else(|| MSG_ALTERADA.to_string())
 }
 
+/// Step between notes that would open on the same spot.
+const CASCADE_STEP: i32 = 30;
+
+/// `target` moved down and right in `CASCADE_STEP`s until no window in `others` (same
+/// workspace) sits on the same spot, so notes do not open exactly on top of each other.
+/// Back to the monitor's top-left corner when a step would leave `monitor` `(x, y, w, h)`.
+pub fn cascade(target: &Geometry, others: &[Geometry], monitor: Option<(i32, i32, i32, i32)>) -> Geometry {
+    let mut g = target.clone();
+    for _ in 0..16 {
+        let busy = others.iter().any(|o| {
+            o.workspace == g.workspace
+                && (o.x - g.x).abs() < CASCADE_STEP / 2
+                && (o.y - g.y).abs() < CASCADE_STEP / 2
+        });
+        if !busy {
+            break;
+        }
+        g.x += CASCADE_STEP;
+        g.y += CASCADE_STEP;
+        if let Some((mx, my, mw, mh)) = monitor {
+            if g.x + g.w > mx + mw || g.y + g.h > my + mh {
+                g.x = mx + CASCADE_STEP;
+                g.y = my + CASCADE_STEP;
+            }
+        }
+    }
+    g
+}
+
 /// Top-left for a note of `note_wh` beside the list `(x, y, w, h)`, on `monitor` `(x, y, w, h)`
 /// (layout coordinates). Right of the list if it fits, else left of it, else 40 px into the list.
 /// y is the list's y.
@@ -550,16 +579,12 @@ fn spawn_placement(app: AppHandle, file: String) {
                     }
                     // A note does not remember where it was: it always opens beside the list,
                     // on the list's workspace. No hyprctl calls while the state lock is held.
-                    let target = beside_list_target((current.w, current.h));
-                    let geometry = match target {
-                        Some(g) => {
-                            if !same_place(&current, &g) {
-                                let _ = hypr::place_window(&addr, &g);
-                            }
-                            g
-                        }
-                        None => current,
-                    };
+                    let base = beside_list_target((current.w, current.h)).unwrap_or_else(|| current.clone());
+                    let g = free_spot(&base, &clients, &names, &title);
+                    if !same_place(&current, &g) {
+                        let _ = hypr::place_window(&addr, &g);
+                    }
+                    let geometry = g;
                     if open() {
                         st(&app).local.abertas.insert(key.clone(), geometry);
                         persist_local(&app);
@@ -581,9 +606,29 @@ fn spawn_placement(app: AppHandle, file: String) {
 /// not apply, and then neutralizes the rule.
 #[cfg(not(windows))]
 fn pre_place(_app: &AppHandle, file: &str) {
-    if let Some(g) = beside_list_target(NOTE_SIZE) {
-        let _ = hypr::set_place_rule(&note_title(file), &g);
-    }
+    let Some(base) = beside_list_target(NOTE_SIZE) else { return };
+    let title = note_title(file);
+    let g = match hypr::hyprctl_json(&["clients"]) {
+        Some(clients) => {
+            let names = hypr::hyprctl_json(&["monitors"]).map(|j| hypr::parse_monitor_names(&j)).unwrap_or_default();
+            free_spot(&base, &clients, &names, &title)
+        }
+        None => base,
+    };
+    let _ = hypr::set_place_rule(&title, &g);
+}
+
+/// `base` cascaded off the other open notes (all but the window titled `own_title`).
+#[cfg(not(windows))]
+fn free_spot(base: &Geometry, clients: &str, names: &HashMap<i64, String>, own_title: &str) -> Geometry {
+    let others: Vec<Geometry> = hypr::parse_clients(clients, names, NOTE_TITLE_PREFIX)
+        .into_iter()
+        .filter(|(t, _, _)| t != own_title)
+        .map(|(_, _, g)| g)
+        .collect();
+    let monitor = hypr::hyprctl_json(&["monitors"])
+        .and_then(|j| hypr::parse_monitor_rects(&j).get(&base.monitor).copied());
+    cascade(base, &others, monitor)
 }
 
 #[cfg(windows)]
@@ -1590,4 +1635,19 @@ mod tests {
             "Esta nota foi alterada em outro PC. Abra-a de novo antes de excluir."
         );
     }
+
+    #[test]
+    fn cascade_steps_off_notes_on_the_same_spot() {
+        let at = |ws: &str, x, y| Geometry { workspace: ws.into(), monitor: "m".into(), x, y, w: 300, h: 300 };
+        let alvo = at("3", 500, 200);
+        assert_eq!(cascade(&alvo, &[], None), alvo);
+        assert_eq!(cascade(&alvo, &[at("5", 500, 200)], None), alvo);
+        assert_eq!(cascade(&alvo, &[at("3", 505, 195)], None), at("3", 530, 230));
+        let duas = [at("3", 500, 200), at("3", 530, 230)];
+        assert_eq!(cascade(&alvo, &duas, None), at("3", 560, 260));
+        // Leaving the monitor goes back to its top-left corner.
+        let monitor = Some((0, 0, 820, 520));
+        assert_eq!(cascade(&alvo, &[at("3", 500, 200)], monitor), at("3", 30, 30));
+    }
+
 }
