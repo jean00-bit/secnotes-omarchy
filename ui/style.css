@@ -11,6 +11,20 @@
   --fg2: #8a8a8d;
   --erro: #e05252;
   --radius: 4px;
+  /* How much of each surface is painted. 100% = opaque; `.vidro` (set by tema.js, where
+     the window is transparent) lets the desktop show through. */
+  --a-fundo: 100%;
+  --a-painel: 100%;
+  --a-linha: 100%;
+  --fundo: color-mix(in srgb, var(--bg) var(--a-fundo), transparent);
+  --painel: color-mix(in srgb, var(--bg2) var(--a-painel), transparent);
+  --linha: color-mix(in srgb, var(--muted) var(--a-linha), transparent);
+  --hover: color-mix(in srgb, var(--sel) 70%, transparent);
+}
+:root.vidro {
+  --a-fundo: 74%;
+  --a-painel: 35%;
+  --a-linha: 55%;
 }
 
 :root[data-mode="light"] { color-scheme: light; }
@@ -22,9 +36,10 @@ html, body {
   margin: 0;
   height: 100%;
   color: var(--fg);
-  background: var(--bg);
+  background: transparent;
   font: 13px/1.4 "JetBrainsMono Nerd Font", monospace;
 }
+body { background: var(--fundo); }
 
 button {
   font: inherit;
@@ -42,8 +57,8 @@ button {
 
 /* Buttons: square-ish, 1px muted border, accent on hover and focus. */
 .btn, .btn-claro, .btn-perigo, .btn-icone, .acao {
-  border: 1px solid var(--muted);
-  background: var(--bg2);
+  border: 1px solid var(--linha);
+  background: var(--painel);
   color: var(--fg);
   border-radius: var(--radius);
   padding: 5px 12px;
@@ -51,7 +66,7 @@ button {
 .btn { border-color: var(--accent); color: var(--accent); }
 .btn-perigo { border-color: var(--erro); color: var(--erro); }
 .btn-claro:hover, .btn-icone:hover, .acao:hover, .btn:hover, .btn-perigo:hover {
-  background: var(--sel);
+  background: var(--hover);
 }
 .btn:focus-visible, .btn-claro:focus-visible, .btn-perigo:focus-visible,
 .btn-icone:focus-visible, .acao:focus-visible, .btn-link:focus-visible {
@@ -73,7 +88,7 @@ button {
 /* ---------------------------------------------------------------- Window frame */
 
 body.page-unlock, body.page-list, body.page-note {
-  border: 1px solid var(--muted);
+  border: 1px solid var(--linha);
 }
 body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   border-color: var(--accent);
@@ -97,7 +112,7 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   display: flex;
   gap: 6px;
   padding: 5px 6px;
-  background: var(--bg2);
+  background: color-mix(in srgb, var(--bg2) 94%, transparent);
   border: 1px solid var(--accent);
   border-radius: var(--radius);
   white-space: nowrap;
@@ -144,9 +159,9 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
 .page-unlock input {
   font: inherit;
   padding: 7px 9px;
-  border: 1px solid var(--muted);
+  border: 1px solid var(--linha);
   border-radius: var(--radius);
-  background: var(--bg2);
+  background: var(--painel);
   color: var(--fg);
 }
 .page-unlock input:focus { outline: none; border-color: var(--accent); }
@@ -168,8 +183,8 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   display: flex;
   gap: 6px;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--muted);
-  background: var(--bg2);
+  border-bottom: 1px solid var(--linha);
+  background: none;
   align-items: center;
   cursor: grab;
   user-select: none;
@@ -190,8 +205,8 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
 .painel {
   margin: 8px 10px 0;
   padding: 8px 10px;
-  background: var(--bg2);
-  border: 1px solid var(--muted);
+  background: var(--painel);
+  border: 1px solid var(--linha);
   border-radius: var(--radius);
   display: flex;
   flex-direction: column;
@@ -215,11 +230,12 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
 .card {
   position: relative;
   flex: none;
-  background: var(--bg2);
-  border: 1px solid var(--muted);
+  background: var(--painel);
+  border: 1px solid var(--linha);
   border-radius: var(--radius);
   padding: 6px 8px 7px;
 }
+.card:hover { border-color: color-mix(in srgb, var(--fg2) 45%, transparent); }
 .card:focus-within { border-color: var(--accent); }
 .card .topo {
   display: flex;
@@ -241,7 +257,7 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   color: var(--fg2);
   border-radius: var(--radius);
 }
-.card .acao:hover { color: var(--fg); background: var(--sel); }
+.card .acao:hover { color: var(--fg); background: var(--hover); }
 .card .acao svg { display: block; }
 
 .tag, .badge {
@@ -313,8 +329,8 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   gap: 4px;
   height: 30px;
   padding: 0 4px;
-  background: var(--bg2);
-  border-bottom: 1px solid var(--muted);
+  background: none;
+  border-bottom: 1px solid var(--linha);
   user-select: none;
   -webkit-user-select: none;
   cursor: grab;
@@ -331,7 +347,7 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   padding: 0;
   color: var(--fg2);
 }
-.barra-topo > button:hover { color: var(--fg); background: var(--sel); }
+.barra-topo > button:hover { color: var(--fg); background: var(--hover); }
 .barra-marcador { display: inline-flex; padding: 0 6px; }
 
 .faixa {
@@ -361,8 +377,8 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   gap: 2px;
   height: 30px;
   padding: 0 4px;
-  border-top: 1px solid var(--muted);
-  background: var(--bg2);
+  border-top: 1px solid var(--linha);
+  background: none;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -376,7 +392,9 @@ body.page-unlock.ativa, body.page-list.ativa, body.page-note.ativa {
   padding: 0 4px;
   color: var(--fg2);
 }
-.barra-baixo button:hover { color: var(--fg); background: var(--sel); }
+.barra-baixo button:hover { color: var(--fg); background: var(--hover); }
+.barra-baixo button { transition: opacity .15s, color .15s; }
+.page-note:not(:hover) .barra-baixo button { opacity: .55; }
 .barra-baixo .f-i { font-style: italic; }
 .barra-baixo .f-u { text-decoration: underline; }
 .barra-baixo .f-s { text-decoration: line-through; }

@@ -49,7 +49,9 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(not(windows))]
 const PLACE_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(not(windows))]
-const PLACE_STEP: Duration = Duration::from_millis(100);
+const PLACE_STEP: Duration = Duration::from_millis(30);
+/// Size of a new note window.
+const NOTE_SIZE: (i32, i32) = (300, 300);
 /// `store::scan`/`store::read` refuse files over 1 MiB; keep the plaintext JSON well under it.
 const MAX_NOTE_JSON: usize = 1024 * 1024 - 4096;
 
@@ -211,11 +213,6 @@ pub fn parse_color(s: &str) -> Result<Color, String> {
 
 pub fn hash_for_delete(hashes: &HashMap<String, Hash>, file: &str) -> Result<Hash, String> {
     hashes.get(file).copied().ok_or_else(|| MSG_ALTERADA.to_string())
-}
-
-/// (file, id) of scanned files whose key is in `abertas`, in scan order.
-pub fn reopen_targets(abertas: &BTreeMap<String, Geometry>, files: &[(String, String)]) -> Vec<(String, String)> {
-    files.iter().filter(|(f, _)| abertas.contains_key(&file_key(f))).cloned().collect()
 }
 
 /// Top-left for a note of `note_wh` beside the list `(x, y, w, h)`, on `monitor` `(x, y, w, h)`
@@ -403,24 +400,45 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 // ---------------------------------------------------------------------------------------
 
 fn builder<'a>(app: &'a AppHandle, label: &str, url: &str) -> tauri::Result<WebviewWindowBuilder<'a, tauri::Wry, AppHandle>> {
-    // One data directory per window. Tauri keys its WebKit context store by data directory
-    // and registers the `tauri://` scheme only on the first webview of each key, but
-    // `incognito` makes wry give every webview a fresh ephemeral context. With a shared key
-    // the second window has no `tauri://` handler and shows "The URL can't be shown".
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let data_dir = data_dir(app).join(format!("w{n}"));
-    let b = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
-        // Ephemeral WebKit context: no cookies, cache, localStorage or IndexedDB on disk.
-        .incognito(true)
-        // Anything WebKit still writes goes to the per-run tmpfs directory.
-        .data_directory(data_dir);
+    let b = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()));
+    #[cfg(not(windows))]
+    let b = b
+        // All windows share one WebKit context whose data directory is the per-run tmpfs
+        // directory (removed on exit), so nothing reaches the disk. Sharing it makes new
+        // windows much cheaper than a fresh ephemeral context (and network process) each.
+        .data_directory(data_dir(app))
+        // Transparent surface: style.css paints a translucent background, so Hyprland's blur
+        // shows through while the text stays opaque.
+        .transparent(true)
+        // The current theme is set before the page's first paint (no flash of the fallback
+        // colors); tema.js applies it.
+        .initialization_script(theme_script());
+    #[cfg(windows)]
+    let b = {
+        // One data directory per window. Tauri keys its WebView context store by data
+        // directory and registers the `tauri://` scheme only on the first webview of each
+        // key, but `incognito` gives every webview a fresh ephemeral context. With a shared
+        // key the second window has no `tauri://` handler and shows "The URL can't be shown".
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        b.incognito(true)
+            .data_directory(data_dir(app).join(format!("w{n}")))
+            // Transparent surface, as on Linux: style.css `.vidro` paints translucent
+            // backgrounds and the desktop shows through (no blur behind it on Windows).
+            .transparent(true)
+    };
     // Every window carries the app icon (icons/icon.png, embedded at build time). The dock
     // and the launcher find the app by the window class `sec-notes` (sec-notes.desktop).
     match app.default_window_icon() {
         Some(icon) => b.icon(icon.clone()),
         None => Ok(b),
     }
+}
+
+#[cfg(not(windows))]
+fn theme_script() -> String {
+    let tema = serde_json::to_string(&crate::theme::load_tema()).unwrap_or_else(|_| "null".into());
+    format!("window.__SEC_NOTES_TEMA__ = {tema};")
 }
 
 #[cfg(not(windows))]
@@ -492,10 +510,11 @@ fn open_note_window(app: &AppHandle, file: &str, id: &str) -> Result<(), String>
         label = format!("{base}-{n}");
         n += 1;
     }
+    pre_place(app, file);
     builder(app, &label, &note_url(file, id))
         .and_then(|b| {
             b.title(note_title(file))
-                .inner_size(300.0, 300.0)
+                .inner_size(NOTE_SIZE.0 as f64, NOTE_SIZE.1 as f64)
                 .decorations(cfg!(windows))
                 .build()
         })
@@ -506,9 +525,9 @@ fn open_note_window(app: &AppHandle, file: &str, id: &str) -> Result<(), String>
     Ok(())
 }
 
-/// Waits (up to 2 s) for Hyprland to report the new window, then restores the saved geometry.
-/// A note with no saved geometry goes beside the list window, or stays where Hyprland put it
-/// when the list cannot be found. Its geometry is then recorded.
+/// Waits (up to 2 s) for Hyprland to report the new window, then puts it beside the list
+/// window, or leaves it where Hyprland put it (the current workspace) when the list cannot be
+/// found. Its geometry is then recorded.
 #[cfg(not(windows))]
 fn spawn_placement(app: AppHandle, file: String) {
     thread::spawn(move || {
@@ -524,6 +543,8 @@ fn spawn_placement(app: AppHandle, file: String) {
                     .into_iter()
                     .find(|(t, _, _)| *t == title);
                 if let Some((_, addr, current)) = found {
+                    // The pre-placement rule has done its job for this opening.
+                    let _ = hypr::clear_place_rule(&title);
                     let open = || {
                         let s = st(&app);
                         s.key.is_some() && s.janelas.values().any(|f| *f == file)
@@ -531,16 +552,14 @@ fn spawn_placement(app: AppHandle, file: String) {
                     if !open() {
                         return;
                     }
-                    let saved = st(&app).local.abertas.get(&key).cloned();
-                    if let Some(g) = saved {
-                        let _ = hypr::place_window(&addr, &g);
-                        return;
-                    }
-                    // No hyprctl calls while the state lock is held.
+                    // A note does not remember where it was: it always opens beside the list,
+                    // on the list's workspace. No hyprctl calls while the state lock is held.
                     let target = beside_list_target((current.w, current.h));
                     let geometry = match target {
                         Some(g) => {
-                            let _ = hypr::place_window(&addr, &g);
+                            if !same_place(&current, &g) {
+                                let _ = hypr::place_window(&addr, &g);
+                            }
                             g
                         }
                         None => current,
@@ -553,6 +572,7 @@ fn spawn_placement(app: AppHandle, file: String) {
                 }
             }
             if Instant::now() >= deadline {
+                let _ = hypr::clear_place_rule(&title);
                 return;
             }
             thread::sleep(PLACE_STEP);
@@ -560,7 +580,26 @@ fn spawn_placement(app: AppHandle, file: String) {
     });
 }
 
-/// Where a note of `note_wh` goes when it has no saved geometry: beside the list window, on the
+/// Installs a Hyprland rule so the note window maps directly beside the list, instead of
+/// showing up elsewhere and being moved. `spawn_placement` still corrects it if the rule did
+/// not apply, and then neutralizes the rule.
+#[cfg(not(windows))]
+fn pre_place(_app: &AppHandle, file: &str) {
+    if let Some(g) = beside_list_target(NOTE_SIZE) {
+        let _ = hypr::set_place_rule(&note_title(file), &g);
+    }
+}
+
+#[cfg(windows)]
+fn pre_place(_app: &AppHandle, _file: &str) {}
+
+/// Same workspace, position and size.
+#[cfg(not(windows))]
+fn same_place(a: &Geometry, b: &Geometry) -> bool {
+    a.workspace == b.workspace && (a.x, a.y, a.w, a.h) == (b.x, b.y, b.w, b.h)
+}
+
+/// Where a note of `note_wh` goes when it opens: beside the list window, on the
 /// list's monitor and workspace. None if the list or its monitor is not visible to hyprctl, or
 /// the list sits in a special (hidden) workspace.
 #[cfg(not(windows))]
@@ -618,21 +657,8 @@ fn windows_geometry(window: &WebviewWindow) -> Option<Geometry> {
 #[cfg(windows)]
 fn spawn_placement(app: AppHandle, file: String) {
     let Some((_, window)) = window_for_file(&app, &file) else { return };
-    let saved = st(&app).local.abertas.get(&file_key(&file)).cloned();
-    let monitors = window.available_monitors().unwrap_or_default();
-    if let Some(g) = saved.filter(|g| {
-        g.w > 0 && g.h > 0 && monitors.iter().any(|m| {
-            let p = m.position();
-            let size = m.size();
-            i64::from(g.x) >= i64::from(p.x)
-                && i64::from(g.x) + 32 <= i64::from(p.x) + i64::from(size.width)
-                && i64::from(g.y) >= i64::from(p.y)
-                && i64::from(g.y) + 32 <= i64::from(p.y) + i64::from(size.height)
-        })
-    }) {
-        let _ = window.set_size(tauri::PhysicalSize::new(g.w as u32, g.h as u32));
-        let _ = window.set_position(tauri::PhysicalPosition::new(g.x, g.y));
-    } else if let (Some(list), Some(note)) = (app.get_webview_window(LIST_LABEL), windows_geometry(&window)) {
+    // A note does not remember where it was: it opens beside the list.
+    if let (Some(list), Some(note)) = (app.get_webview_window(LIST_LABEL), windows_geometry(&window)) {
         if let (Some(g), Ok(Some(monitor))) = (windows_geometry(&list), list.current_monitor()) {
             let p = monitor.position();
             let size = monitor.size();
@@ -760,8 +786,7 @@ fn post_unlock(app: &AppHandle, dir: PathBuf, key: SecretKey) -> Result<(), Stri
     let scan = store::scan(&dir, &key);
     let hashes = scan.entries.iter().map(|e| (e.file.clone(), e.hash)).collect();
     let lista = Lista::from(scan);
-    let files: Vec<_> = lista.notas.iter().map(|n| (n.file.clone(), n.id.clone())).collect();
-    let (gen, targets) = {
+    let gen = {
         let mut s = st(app);
         if s.key.is_some() {
             // A concurrent unlock already won; the new key and watcher are dropped here.
@@ -777,13 +802,11 @@ fn post_unlock(app: &AppHandle, dir: PathBuf, key: SecretKey) -> Result<(), Stri
         s.watcher = watcher;
         s.locking = false;
         s.generation += 1;
-        (s.generation, reopen_targets(&s.local.abertas, &files))
+        s.generation
     };
     spawn_pollers(app, gen);
+    // Unlocking opens only the list; notes open when the user asks for them.
     open_list(app)?;
-    for (file, id) in targets {
-        let _ = open_note_window(app, &file, &id);
-    }
     if let Some(w) = app.get_webview_window(UNLOCK_LABEL) {
         let _ = w.destroy();
     }
@@ -1570,17 +1593,5 @@ mod tests {
             hash_for_delete(&h, "b.note").unwrap_err(),
             "Esta nota foi alterada em outro PC. Abra-a de novo antes de excluir."
         );
-    }
-
-    #[test]
-    fn reopen_targets_maps_keys_to_files() {
-        let a = BTreeMap::from([(ID.to_string(), g("1", 0)), ("x (1)".to_string(), g("1", 0)), ("sumiu".to_string(), g("1", 0))]);
-        let files = vec![
-            (format!("{ID}.note"), ID.to_string()),
-            ("x (1).note".to_string(), "idx".to_string()),
-            ("outra.note".to_string(), "ido".to_string()),
-        ];
-        let r = reopen_targets(&a, &files);
-        assert_eq!(r, vec![(format!("{ID}.note"), ID.to_string()), ("x (1).note".to_string(), "idx".to_string())]);
     }
 }

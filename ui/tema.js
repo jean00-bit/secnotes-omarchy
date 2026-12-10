@@ -43,10 +43,18 @@
     document.body.classList.toggle('ativa', ativa);
   }
 
-  aplicar(PADRAO);
-  // The real theme is requested only after the page has loaded; until then the fallback
-  // above is applied, so the window never renders without colors.
-  window.addEventListener('load', () => invoke('tema').then(aplicar, () => {}));
+  // Translucent look (style.css `.vidro`): the backend makes every window transparent, on
+  // Linux and on Windows.
+  document.documentElement.classList.add('vidro');
+
+  // The backend injects the current theme before any page script runs (Linux), so the first
+  // paint already has the right colors. Otherwise the fallback is applied now and the real
+  // theme is requested once the page has loaded.
+  const inicial = window.__SEC_NOTES_TEMA__;
+  aplicar(inicial || PADRAO);
+  if (!inicial) {
+    window.addEventListener('load', () => invoke('tema').then(aplicar, () => {}));
+  }
   listen('tema-mudou', (ev) => aplicar(ev.payload));
   janela.onFocusChanged(({ payload }) => marcarFoco(payload)).catch(() => {});
 
