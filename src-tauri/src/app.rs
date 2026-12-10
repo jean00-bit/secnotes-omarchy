@@ -52,6 +52,8 @@ const PLACE_TIMEOUT: Duration = Duration::from_secs(2);
 const PLACE_STEP: Duration = Duration::from_millis(30);
 /// Size of a new note window.
 const NOTE_SIZE: (i32, i32) = (300, 300);
+/// Size of the list window.
+const LIST_SIZE: (f64, f64) = (380.0, 560.0);
 /// `store::scan`/`store::read` refuse files over 1 MiB; keep the plaintext JSON well under it.
 const MAX_NOTE_JSON: usize = 1024 * 1024 - 4096;
 
@@ -481,15 +483,20 @@ fn open_list(app: &AppHandle) -> Result<(), String> {
         bring_to_front(&w, LIST_TITLE);
         return Ok(());
     }
-    builder(app, LIST_LABEL, "list.html")
-        .and_then(|b| {
-            b.title(LIST_TITLE)
-                .inner_size(380.0, 560.0)
-                .decorations(cfg!(windows))
-                .build()
-        })
-        .map(|_| ())
-        .map_err(|_| "Não foi possível abrir a lista".to_string())
+    let b = builder(app, LIST_LABEL, "list.html").map_err(|_| "Não foi possível abrir a lista".to_string())?;
+    let b = b.title(LIST_TITLE).inner_size(LIST_SIZE.0, LIST_SIZE.1).decorations(cfg!(windows));
+    // On Windows the list came up maximized, filling the screen. An explicit position and
+    // `maximized(false)` keep it a normal window of LIST_SIZE.
+    #[cfg(windows)]
+    let b = b.center().maximized(false);
+    let _w = b.build().map_err(|_| "Não foi possível abrir a lista".to_string())?;
+    #[cfg(windows)]
+    if _w.is_maximized().unwrap_or(false) {
+        let _ = _w.unmaximize();
+        let _ = _w.set_size(tauri::LogicalSize::new(LIST_SIZE.0, LIST_SIZE.1));
+        let _ = _w.center();
+    }
+    Ok(())
 }
 
 fn window_for_file(app: &AppHandle, file: &str) -> Option<(String, WebviewWindow)> {
