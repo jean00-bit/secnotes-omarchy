@@ -10,6 +10,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// Most threads `scan` uses to read notes at once.
+const SCAN_THREADS: usize = 8;
 
 pub type Hash = [u8; 32];
 pub type WatchHandle = Debouncer<notify::RecommendedWatcher>;
@@ -52,6 +54,7 @@ pub fn scan(dir: &Path, key: &SecretKey) -> ScanResult {
         Ok(rd) => rd,
         Err(_) => return ScanResult { entries, unreadable, pasta_indisponivel: true },
     };
+    let mut candidates = Vec::new();
     for de in rd {
         let de = match de {
             Ok(d) => d,
@@ -85,23 +88,38 @@ pub fn scan(dir: &Path, key: &SecretKey) -> ScanResult {
             }
             continue;
         }
-        let bytes = match fs::read(de.path()) {
-            Ok(b) => b,
-            Err(_) => {
-                if looks_note {
-                    unreadable += 1;
-                }
-                continue;
-            }
-        };
-        match decode_note(key, &bytes) {
-            Ok(note) => entries.push(Entry { file: name, note, hash: sha(&bytes), conflito: false }),
-            Err(_) => {
-                if looks_note {
-                    unreadable += 1;
-                }
-            }
-        }
+        candidates.push((name, de.path(), looks_note));
+    }
+    // Reading is the slow part on a network mount (each file is a round trip), so the files
+    // are read and decrypted in parallel; the result is sorted below, so order does not matter.
+    let workers = candidates.len().clamp(1, SCAN_THREADS);
+    let chunk = candidates.len().div_ceil(workers).max(1);
+    let results: Vec<(Vec<Entry>, usize)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = candidates
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    let mut found = Vec::new();
+                    let mut bad = 0;
+                    for (name, path, looks_note) in part {
+                        let decoded = fs::read(path)
+                            .ok()
+                            .and_then(|bytes| decode_note(key, &bytes).ok().map(|note| (note, sha(&bytes))));
+                        match decoded {
+                            Some((note, hash)) => found.push(Entry { file: name.clone(), note, hash, conflito: false }),
+                            None if *looks_note => bad += 1,
+                            None => {}
+                        }
+                    }
+                    (found, bad)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    for (found, bad) in results {
+        entries.extend(found);
+        unreadable += bad;
     }
     let mut counts = std::collections::HashMap::<String, usize>::new();
     for e in &entries {

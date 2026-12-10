@@ -188,6 +188,90 @@ pub fn place_window(address: &str, g: &Geometry) -> bool {
     ok
 }
 
+/// Lua for a window rule that maps the window titled exactly `title` already at `g` (size,
+/// position relative to `monitor_xy`, and workspace when `with_workspace`), so a note opens
+/// in place instead of appearing elsewhere and jumping. Same `name` replaces the rule.
+/// None when the title or workspace has characters this quoting does not handle.
+pub(crate) fn lua_place_rule(
+    name: &str,
+    title: &str,
+    g: &Geometry,
+    monitor_xy: (i32, i32),
+    with_workspace: bool,
+) -> Option<String> {
+    if !valid_workspace(&g.workspace) {
+        return None;
+    }
+    let pattern = lua_title_pattern(title)?;
+    let (x, y) = (g.x - monitor_xy.0, g.y - monitor_xy.1);
+    let ws = if with_workspace { format!(r#", workspace = "{} silent""#, g.workspace) } else { String::new() };
+    Some(format!(
+        r#"hl.window_rule({{ name = "{name}", match = {{ class = "^(sec-notes)$", title = "{pattern}" }}, float = true, size = "{} {}", move = "{x} {y}"{ws} }})"#,
+        g.w, g.h
+    ))
+}
+
+/// Exact-title regex for a Lua string: regex-escaped, then the backslashes doubled again for
+/// Lua. None when the title has characters this quoting does not handle.
+fn lua_title_pattern(title: &str) -> Option<String> {
+    if title.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+        return None;
+    }
+    let mut pattern = String::from("^");
+    for c in title.chars() {
+        if "\\.^$|?*+()[]{}".contains(c) {
+            pattern.push_str("\\\\");
+        }
+        pattern.push(c);
+    }
+    pattern.push('$');
+    Some(pattern)
+}
+
+/// Name of the placement rule of the window titled `title`.
+fn place_rule_name(title: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("sec-notes-place-{}", &hex::encode(Sha256::digest(title.as_bytes()))[..12])
+}
+
+/// Lua that redefines the placement rule `name` to only float the window, so the place it
+/// carried no longer applies to later windows with that title.
+pub(crate) fn lua_clear_place_rule(name: &str, title: &str) -> Option<String> {
+    let pattern = lua_title_pattern(title)?;
+    Some(format!(
+        r#"hl.window_rule({{ name = "{name}", match = {{ class = "^(sec-notes)$", title = "{pattern}" }}, float = true }})"#
+    ))
+}
+
+/// Neutralizes the placement rule of `title` once its window has mapped: the rule is meant
+/// for that one opening, not to remember the place for the next one.
+pub fn clear_place_rule(title: &str) -> bool {
+    let Some(lua) = lua_clear_place_rule(&place_rule_name(title), title) else { return false };
+    eval_ok(&lua)
+}
+
+fn eval_ok(lua: &str) -> bool {
+    Command::new("hyprctl")
+        .args(["eval", lua])
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ok")
+        .unwrap_or(false)
+}
+
+/// Installs the placement rule for a window about to be created. False if Hyprland did not
+/// take it (the caller still corrects the position once the window shows up).
+pub fn set_place_rule(title: &str, g: &Geometry) -> bool {
+    if g.w <= 0 || g.h <= 0 {
+        return false;
+    }
+    let Some(monitors) = hyprctl_json(&["monitors"]) else { return false };
+    let Some(&(mx, my, _, _)) = parse_monitor_rects(&monitors).get(&g.monitor) else { return false };
+    let with_workspace = g.workspace.starts_with("special:")
+        || hyprctl_json(&["workspaces"]).is_some_and(|j| parse_workspace_names(&j).contains(&g.workspace));
+    let Some(lua) = lua_place_rule(&place_rule_name(title), title, g, (mx, my), with_workspace) else { return false };
+    eval_ok(&lua)
+}
+
 pub fn focus_window(address: &str) -> bool {
     valid_address(address) && dispatch(&lua_focus_cmd(address), &classic_focus_cmd(address))
 }
@@ -291,5 +375,32 @@ mod tests {
         for bad in ["", "a\"b", "a\\b", "a\nb", "a,b"] {
             assert!(!valid_workspace(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn place_rule_lua_is_relative_to_the_monitor_and_escaped() {
+        let g = Geometry { workspace: "3".into(), monitor: "eDP-1".into(), x: 1400, y: 50, w: 300, h: 200 };
+        let lua = lua_place_rule("n", "Sec Notes · nota a.b", &g, (1366, 0), true).unwrap();
+        assert_eq!(
+            lua,
+            r#"hl.window_rule({ name = "n", match = { class = "^(sec-notes)$", title = "^Sec Notes · nota a\\.b$" }, float = true, size = "300 200", move = "34 50", workspace = "3 silent" })"#
+        );
+        let sem_ws = lua_place_rule("n", "t", &g, (0, 0), false).unwrap();
+        assert!(!sem_ws.contains("workspace"));
+        assert!(lua_place_rule("n", "a\"b", &g, (0, 0), true).is_none());
+        let ruim = Geometry { workspace: "a\"b".into(), ..g };
+        assert!(lua_place_rule("n", "t", &ruim, (0, 0), true).is_none());
+    }
+
+    #[test]
+    fn clear_place_rule_keeps_the_name_and_drops_the_place() {
+        let lua = lua_clear_place_rule("n", "Sec Notes · nota x").unwrap();
+        assert_eq!(
+            lua,
+            r#"hl.window_rule({ name = "n", match = { class = "^(sec-notes)$", title = "^Sec Notes · nota x$" }, float = true })"#
+        );
+        assert!(lua_clear_place_rule("n", "a\\b").is_none());
+        assert_eq!(place_rule_name("t"), place_rule_name("t"));
+        assert_ne!(place_rule_name("t"), place_rule_name("u"));
     }
 }

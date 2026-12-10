@@ -84,7 +84,7 @@ A pasta escolhida para o cofre fica separada do programa.
 - **Nota solta:** arraste pela barra de cima; para mudar o tamanho, use a alça
   `◢` ou Super + botão direito do mouse. Na barra: ● troca a cor, `+` cria
   outra nota e `☰` abre a lista. Use o fechamento da janela do sistema.
-  Notas soltas fechadas pelo sistema reabrem no mesmo lugar ao desbloquear.
+  Ao desbloquear, só a lista abre; cada nota abre quando você pede, ao lado da lista, na área de trabalho atual.
 - A nota salva sozinha cerca de 1 segundo depois que você para de digitar, e
   ao fechar.
 - Quando a tela do Omarchy bloqueia, as notas fecham e o programa pede a senha
